@@ -3,326 +3,215 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>2023년 한국 산업연관표 분석 시뮬레이터</title>
+  <title>2023 산업연관표 분석기</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <header class="app-header">
-    <div class="header-inner">
+  <!-- Slim Sticky Top Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-badge">BOK 2023 IO</span>
-        <div>
-          <h1>2023년 산업연관표 분석 웹앱</h1>
-          <p class="subtitle">한국은행 2023년 연장표(생산자가격) · 대·중·소분류 및 기본부문 통합 Pyodide 분석기</p>
-        </div>
+        <span class="logo-dot"></span>
+        <h1>2023 산업연관표</h1>
+        <span id="engine-status" class="status-badge loading">
+          <span class="sdot"></span><span id="status-text">초기화 중</span>
+        </span>
       </div>
-      <div id="engine-status" class="status-pill status-loading">
-        <span class="dot"></span>
-        <span id="status-text">분석 엔진 초기화 중...</span>
+
+      <div class="loader-controls">
+        <div class="seg-group" id="dataset-seg" role="group" aria-label="분류 선택">
+          <button class="seg-btn active" data-key="large" data-url="./data/io-2023-large.xlsx" data-label="통합대분류(33)">대분류</button>
+          <button class="seg-btn" data-key="medium" data-url="./data/io-2023-medium.xlsx" data-label="통합중분류(83)">중분류</button>
+          <button class="seg-btn" data-key="small" data-url="./data/io-2023-small.xlsx" data-label="통합소분류(165)">소분류</button>
+          <button class="seg-btn" data-key="basic" data-url="./data/io-2023-basic.xlsx" data-label="기본부문(380)">기본부문</button>
+        </div>
+        <button id="btn-load-excel" class="btn btn-primary" disabled>불러오기</button>
+        <label class="btn btn-ghost" title="로컬 컴퓨터의 .xlsx 파일 직접 열기">
+          로컬 파일
+          <input type="file" id="local-file-input" accept=".xlsx" hidden />
+        </label>
       </div>
     </div>
   </header>
 
-  <main class="container">
-    <section class="card loader-card">
-      <div class="loader-row">
-        <div class="field-group">
-          <label for="dataset-select">투입산출표 분류 기준 선택</label>
-          <select id="dataset-select">
-            <option value="large" data-url="./data/io-2023-large.xlsx">통합대분류 (33개 부문 · 약 0.6 MB)</option>
-            <option value="medium" data-url="./data/io-2023-medium.xlsx">통합중분류 (83개 부문 · 약 1.1 MB)</option>
-            <option value="small" data-url="./data/io-2023-small.xlsx">통합소분류 (165개 부문 · 약 3.0 MB)</option>
-            <option value="basic" data-url="./data/io-2023-basic.xlsx">기본부문 (380개 부문 · 약 11.7 MB)</option>
+  <main class="main">
+    <!-- Compact Empty State -->
+    <section id="empty-state" class="card empty-card">
+      <div class="empty-title">한국은행 2023년 산업연관표(연장표 · 생산자가격)</div>
+      <p class="empty-desc">
+        상단에서 <strong>대분류(33) · 중분류(83) · 소분류(165) · 기본부문(380)</strong> 중 원하는 분류를 선택하고
+        <strong>[불러오기]</strong>를 누르세요. (모든 연산은 브라우저 내 Pyodide로 실행됩니다)
+      </p>
+      <div class="empty-actions">
+        <button id="btn-quick-start" class="btn btn-primary" disabled>통합대분류 바로 시작하기</button>
+      </div>
+    </section>
+
+    <!-- Main Workspace -->
+    <div id="workspace" class="hidden">
+      <!-- Slim Navigation Row -->
+      <div class="nav-row">
+        <nav class="main-tabs" role="tablist">
+          <button class="tab-btn active" data-tab="tab-focus">산업 분석 · 시뮬레이션</button>
+          <button class="tab-btn" data-tab="tab-sheet">원본 시트 검색 (12)</button>
+          <button class="tab-btn" data-tab="tab-linkage">연쇄효과 랭킹</button>
+        </nav>
+        <div id="dataset-summary" class="dataset-summary"></div>
+      </div>
+
+      <!-- TAB 1: Focused Industry Analysis & Simulation -->
+      <section id="tab-focus" class="tab-panel active">
+        <!-- Instant Industry Search -->
+        <div class="card search-card">
+          <div class="search-row">
+            <div class="combo-wrap">
+              <input
+                type="text"
+                id="industry-search"
+                class="search-input"
+                placeholder="산업명 또는 코드 검색 (예: 반도체, 음식료, 자동차, 건설)..."
+                autocomplete="off"
+              />
+              <div id="industry-dropdown" class="combo-dropdown hidden"></div>
+            </div>
+            <div id="selected-industry-tag" class="selected-tag">선택된 산업 없음</div>
+          </div>
+
+          <!-- 4 Compact KPI Strip -->
+          <div id="kpi-strip" class="kpi-strip hidden"></div>
+        </div>
+
+        <!-- Sub-view Switcher (Show only what user wants) -->
+        <div class="subtab-bar">
+          <button class="subtab-btn active" data-sub="sub-sim">충격 시뮬레이션</button>
+          <button class="subtab-btn" data-sub="sub-trade">전·후방 거래처 Top 10</button>
+          <button class="subtab-btn" data-sub="sub-fd">최종수요 의존도</button>
+          <span class="unit-hint">단위: 금액 백만원 · 계수 원/원 · 지수 평균=1.0</span>
+        </div>
+
+        <!-- SUB 1: Compact Shock Simulator -->
+        <div id="sub-sim" class="sub-panel active card">
+          <div class="sim-bar">
+            <div class="sim-input-group">
+              <span class="sim-label">최종수요 충격(ΔY<sup>d</sup>)</span>
+              <input type="number" id="shock-amount" value="100000" step="10000" />
+              <span class="sim-unit">백만원</span>
+              <button id="btn-run-shock" class="btn btn-primary">계산</button>
+              <button id="btn-add-shock" class="btn btn-ghost" title="현재 산업을 복수 시나리오에 추가">+ 시나리오 추가</button>
+            </div>
+            <div class="sim-presets">
+              <button class="chip-btn" data-amt="100000">1천억</button>
+              <button class="chip-btn" data-amt="1000000">1조원</button>
+              <button class="chip-btn" data-amt="-100000">-1천억</button>
+            </div>
+          </div>
+
+          <div id="shock-queue" class="shock-queue hidden"></div>
+
+          <div id="shock-result" class="hidden">
+            <div id="shock-summary" class="result-strip"></div>
+            <div class="table-toolbar">
+              <span id="shock-identity" class="micro-note"></span>
+              <button id="btn-export-csv" class="btn btn-xs btn-ghost">CSV 저장</button>
+            </div>
+            <div class="table-wrap compact-table-wrap">
+              <table id="shock-table" class="data-table"></table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB 2: Top Inputs & Outputs -->
+        <div id="sub-trade" class="sub-panel card">
+          <div class="two-col">
+            <div>
+              <div class="mini-head">
+                <h3>주요 중간투입 공급원 (후방)</h3>
+                <span class="micro-note">단위: 백만원 (중간투입 비중 %)</span>
+              </div>
+              <div id="top-inputs-list" class="mini-bars"></div>
+            </div>
+            <div>
+              <div class="mini-head">
+                <h3>주요 중간수요 판매처 (전방)</h3>
+                <span class="micro-note">단위: 백만원 (중간수요 비중 %)</span>
+              </div>
+              <div id="top-outputs-list" class="mini-bars"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB 3: Final Demand Decomposition -->
+        <div id="sub-fd" class="sub-panel card">
+          <div class="mini-head">
+            <h3 id="fd-sector-title">선택 산업의 최종수요 항목별 유발액</h3>
+            <label class="toggle-inline">
+              <input type="checkbox" id="chk-fd-total" /> 전 산업 총괄표 함께 보기
+            </label>
+          </div>
+          <div id="fd-sector-wrap" class="table-wrap compact-table-wrap"></div>
+          <div id="fd-total-wrap" class="hidden" style="margin-top: 1rem;">
+            <div class="mini-head">
+              <h3>전 산업 최종수요 항목별 총괄</h3>
+              <span class="micro-note">유발액: 백만원 · 구성비: % · 계수: 원/원</span>
+            </div>
+            <div class="table-wrap compact-table-wrap">
+              <table id="fd-total-table" class="data-table"></table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Compact 12-Sheet Explorer -->
+      <section id="tab-sheet" class="tab-panel card">
+        <div class="toolbar-row">
+          <select id="sheet-select" class="compact-select"></select>
+          <input type="text" id="row-search" class="compact-input" placeholder="행(공급 산업) 검색..." />
+          <input type="text" id="col-search" class="compact-input" placeholder="열(수요/항목) 검색..." />
+          <span id="sheet-unit-badge" class="unit-pill">단위: -</span>
+        </div>
+        <div id="sheet-info-line" class="micro-note" style="margin-bottom: 0.5rem;"></div>
+        <div class="table-wrap sheet-table-wrap">
+          <table id="sheet-table" class="data-table sticky-cols"></table>
+        </div>
+      </section>
+
+      <!-- TAB 3: Compact Linkage Analysis -->
+      <section id="tab-linkage" class="tab-panel card">
+        <div class="toolbar-row">
+          <input type="text" id="linkage-search" class="compact-input" placeholder="산업명/코드 검색..." />
+          <div class="seg-group" id="quad-filter-seg">
+            <button class="seg-btn active" data-q="ALL">전체</button>
+            <button class="seg-btn" data-q="Q1">Q1 핵심</button>
+            <button class="seg-btn" data-q="Q2">Q2 후방</button>
+            <button class="seg-btn" data-q="Q3">Q3 전방</button>
+            <button class="seg-btn" data-q="Q4">Q4 독립</button>
+          </div>
+          <select id="linkage-sort" class="compact-select">
+            <option value="power">영향력계수 순</option>
+            <option value="sensitivity">감응도계수 순</option>
+            <option value="prod_mult">생산유발계수 순</option>
+            <option value="va_mult">부가가치유발계수 순</option>
+            <option value="imp_mult">수입유발계수 순</option>
           </select>
         </div>
-        <div class="loader-actions">
-          <button id="btn-load-excel" class="btn btn-primary" disabled>엑셀 자료 불러오기</button>
-          <label class="btn btn-outline file-upload-btn" title="로컬 컴퓨터의 한국은행 산업연관표 엑셀(.xlsx)을 직접 불러옵니다">
-            로컬 .xlsx 업로드
-            <input type="file" id="local-file-input" accept=".xlsx" hidden />
-          </label>
-        </div>
-      </div>
 
-      <div id="dataset-meta" class="meta-bar hidden">
-        <span class="meta-chip"><strong>자료:</strong> <span id="meta-label">-</span></span>
-        <span class="meta-chip"><strong>기준:</strong> <span id="meta-basis">-</span></span>
-        <span class="meta-chip"><strong>산업 수:</strong> <span id="meta-sectors">-</span>개 부문</span>
-        <span class="meta-chip"><strong>시트 수:</strong> <span id="meta-sheets">-</span>개 시트</span>
-        <span class="meta-chip"><strong>기본 화폐 단위:</strong> 백만원 (생산자가격)</span>
-      </div>
-    </section>
-
-    <section id="empty-state" class="card empty-state">
-      <h2>투입산출표 엑셀 자료를 먼저 불러와 주세요</h2>
-      <p>
-        상단에서 <strong>통합대분류 · 통합중분류 · 통합소분류 · 기본부문</strong> 중 분석할 분류 체계를 선택한 뒤
-        <strong>[엑셀 자료 불러오기]</strong> 버튼을 누르면, 브라우저 내 Python(Pyodide + NumPy) 환경에서
-        12개 시트 탐색, 산업 프로파일, 최종수요 충격 시뮬레이션, 전·후방 연쇄효과 분석을 수행할 수 있습니다.
-      </p>
-      <div class="feature-grid">
-        <div class="feature-box">
-          <h3>1. 12개 시트·산업 탐색기</h3>
-          <p>총거래표·국산/수입거래표·투입계수·유발계수·최종수요 유발액 시트를 단위와 함께 실시간 검색합니다.</p>
-        </div>
-        <div class="feature-box">
-          <h3>2. 산업별 투입·배분 구조</h3>
-          <p>선택 산업의 총산출, 부가가치율, 수입의존도, 주요 전·후방 거래 산업 Top 10을 시각화합니다.</p>
-        </div>
-        <div class="feature-box">
-          <h3>3. 최종수요 충격 시뮬레이션</h3>
-          <p>복수 산업에 대한 정책·투자·수출 충격(백만원) 입력 시 생산·부가가치·수입유발 파급효과를 산출합니다.</p>
-        </div>
-        <div class="feature-box">
-          <h3>4. 전·후방 연쇄효과 분석</h3>
-          <p>영향력계수와 감응도계수(평균=1.0) 기반 4사분면 산점도로 핵심 기간산업을 식별합니다.</p>
-        </div>
-      </div>
-    </section>
-
-    <div id="workspace" class="hidden">
-      <nav class="tabs" role="tablist">
-        <button class="tab-btn active" data-tab="tab-explorer">1. 시트·산업 탐색기</button>
-        <button class="tab-btn" data-tab="tab-profile">2. 산업 프로파일</button>
-        <button class="tab-btn" data-tab="tab-shock">3. 최종수요 충격 시뮬레이션</button>
-        <button class="tab-btn" data-tab="tab-linkage">4. 전·후방 연쇄효과</button>
-        <button class="tab-btn" data-tab="tab-final-demand">5. 최종수요 항목별 분석</button>
-      </nav>
-
-      <!-- TAB 1 -->
-      <section id="tab-explorer" class="tab-panel active card">
-        <div class="panel-header">
-          <div>
-            <h2>시트 및 산업 부문 탐색기</h2>
-            <p class="panel-desc">투입산출표 내 12개 시트를 전환하고, 산업 코드 또는 산업명으로 행·열을 실시간 필터링합니다.</p>
-          </div>
-          <div id="sheet-unit-badge" class="unit-badge">단위: -</div>
-        </div>
-
-        <div class="controls-grid">
-          <div class="field-group">
-            <label for="sheet-select">엑셀 시트 선택 (12개)</label>
-            <select id="sheet-select"></select>
-          </div>
-          <div class="field-group">
-            <label for="row-search">행(공급/투입 산업) 검색</label>
-            <input type="text" id="row-search" placeholder="예: 반도체, C09, 음식료, 9590..." />
-          </div>
-          <div class="field-group">
-            <label for="col-search">열(수요/항목) 검색</label>
-            <input type="text" id="col-search" placeholder="예: 자동차, 수출, 9140..." />
-          </div>
-          <div class="field-group align-end">
-            <button id="btn-search-sheet" class="btn btn-primary">시트 조회</button>
-          </div>
-        </div>
-
-        <div id="sheet-info-line" class="info-line"></div>
-        <div class="table-wrap">
-          <table id="sheet-table" class="data-table"></table>
-        </div>
-      </section>
-
-      <!-- TAB 2 -->
-      <section id="tab-profile" class="tab-panel card">
-        <div class="panel-header">
-          <div>
-            <h2>개별 산업 프로파일 & 투입·배분 구조</h2>
-            <p class="panel-desc">특정 산업을 검색·선택하여 산출 규모, 부가가치 구성, 유발계수 및 주요 전·후방 연계 산업을 확인합니다.</p>
-          </div>
-          <div class="unit-badge">금액: 백만원 · 계수: 원/원 · 지수: 평균=1.0</div>
-        </div>
-
-        <div class="controls-grid">
-          <div class="field-group">
-            <label for="profile-search">산업 검색 필터</label>
-            <input type="text" id="profile-search" placeholder="코드 또는 산업명 입력 (예: 반도체, 건설, 음식)" />
-          </div>
-          <div class="field-group span-2">
-            <label for="profile-select">분석 대상 산업 선택</label>
-            <select id="profile-select"></select>
-          </div>
-          <div class="field-group align-end">
-            <button id="btn-run-profile" class="btn btn-primary">프로파일 조회</button>
-          </div>
-        </div>
-
-        <div id="profile-content" class="hidden">
-          <div id="profile-kpis" class="kpi-grid"></div>
-          <div class="two-col">
-            <div class="sub-card">
-              <h3>주요 중간투입 공급원 Top 10 (후방 연계)</h3>
-              <p class="sub-desc">해당 산업 생산을 위해 투입되는 주요 원재료·서비스 (단위: 백만원, 중간투입계 대비 비중 %)</p>
-              <div id="top-inputs-bars" class="bar-list"></div>
+        <div class="linkage-grid">
+          <div class="chart-pane">
+            <div class="micro-note" style="margin-bottom: 0.35rem;">
+              4사분면 산점도 (X: 영향력계수 · Y: 감응도계수 · 기준선 = 1.0)
             </div>
-            <div class="sub-card">
-              <h3>주요 중간수요 판매처 Top 10 (전방 연계)</h3>
-              <p class="sub-desc">해당 산업의 산출물이 중간재로 공급되는 주요 수요 산업 (단위: 백만원, 중간수요계 대비 비중 %)</p>
-              <div id="top-outputs-bars" class="bar-list"></div>
-            </div>
+            <div id="linkage-chart-wrap" class="svg-wrap"></div>
           </div>
-        </div>
-      </section>
-
-      <!-- TAB 3 -->
-      <section id="tab-shock" class="tab-panel card">
-        <div class="panel-header">
-          <div>
-            <h2>최종수요 충격 파급효과 시뮬레이터</h2>
-            <p class="panel-desc">
-              특정 산업(또는 복수 산업)에 국산 최종수요 충격(ΔY<sup>d</sup>)이 발생할 때 전 산업에 파급되는
-              생산유발액(ΔX), 부가가치유발액(ΔV), 수입유발액(ΔM)을 레온티에프 역행렬로 계산합니다.
-            </p>
+          <div class="table-wrap linkage-table-wrap">
+            <table id="linkage-table" class="data-table"></table>
           </div>
-          <div class="unit-badge">입력·결과 단위: 백만원 (1조원 = 1,000,000 백만원)</div>
-        </div>
-
-        <div class="shock-builder">
-          <div class="controls-grid">
-            <div class="field-group">
-              <label for="shock-sector-search">충격 산업 검색</label>
-              <input type="text" id="shock-sector-search" placeholder="산업명/코드 검색..." />
-            </div>
-            <div class="field-group">
-              <label for="shock-sector-select">충격 대상 산업</label>
-              <select id="shock-sector-select"></select>
-            </div>
-            <div class="field-group">
-              <label for="shock-amount">국산 최종수요 충격액 (단위: 백만원)</label>
-              <input type="number" id="shock-amount" value="1000000" step="10000" />
-            </div>
-            <div class="field-group align-end">
-              <button id="btn-add-shock" class="btn btn-outline">+ 시나리오에 추가</button>
-            </div>
-          </div>
-
-          <div class="shock-queue-box">
-            <div class="queue-header">
-              <strong>적용할 충격 시나리오 목록</strong>
-              <div>
-                <button id="btn-clear-shocks" class="btn btn-sm btn-ghost">초기화</button>
-                <button id="btn-run-shock" class="btn btn-sm btn-primary">시뮬레이션 실행</button>
-              </div>
-            </div>
-            <div id="shock-list" class="shock-chips">
-              <span class="muted">충격 산업을 추가하거나, 위에서 선택한 산업으로 바로 [시뮬레이션 실행]을 누르세요.</span>
-            </div>
-          </div>
-        </div>
-
-        <div id="shock-result" class="hidden">
-          <div id="shock-kpis" class="kpi-grid"></div>
-          <div id="shock-identity-note" class="identity-box"></div>
-
-          <div class="sub-card">
-            <div class="queue-header">
-              <div>
-                <h3>산업별 생산유발 파급효과 Top 20</h3>
-                <p class="sub-desc">단위: 백만원 (비중: 총 생산유발액 대비 %)</p>
-              </div>
-              <button id="btn-export-shock-csv" class="btn btn-sm btn-outline">전체 파급결과 CSV 다운로드</button>
-            </div>
-            <div id="shock-bars" class="bar-list"></div>
-          </div>
-
-          <div class="table-wrap">
-            <table id="shock-table" class="data-table"></table>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB 4 -->
-      <section id="tab-linkage" class="tab-panel card">
-        <div class="panel-header">
-          <div>
-            <h2>전·후방 연쇄효과 분석 (영향력계수 vs 감응도계수)</h2>
-            <p class="panel-desc">
-              영향력계수(후방연쇄효과)와 감응도계수(전방연쇄효과)를 기준으로 전 산업을 4개 유형으로 분류합니다.
-            </p>
-          </div>
-          <div class="unit-badge">지수 단위: 전산업 평균 = 1.0 (무차원)</div>
-        </div>
-
-        <div id="linkage-quad-cards" class="kpi-grid"></div>
-
-        <div class="sub-card">
-          <h3>4사분면 산점도 (X축: 영향력계수 · Y축: 감응도계수)</h3>
-          <p class="sub-desc">점 위에 마우스를 올리면 산업명과 계수를 확인할 수 있습니다. 기준선(점선)은 전산업 평균 1.0입니다.</p>
-          <div id="linkage-chart-wrap" class="svg-chart-wrap"></div>
-        </div>
-
-        <div class="controls-grid">
-          <div class="field-group">
-            <label for="linkage-search">산업 검색</label>
-            <input type="text" id="linkage-search" placeholder="산업 코드 또는 이름..." />
-          </div>
-          <div class="field-group">
-            <label for="linkage-quad-filter">유형 필터</label>
-            <select id="linkage-quad-filter">
-              <option value="ALL">전체 유형</option>
-              <option value="Q1">Q1. 중간수요적 제조형 (영향력≥1, 감응도≥1)</option>
-              <option value="Q2">Q2. 최종수요적 제조형 (영향력≥1, 감응도&lt;1)</option>
-              <option value="Q3">Q3. 중간수요적 원시산업형 (영향력&lt;1, 감응도≥1)</option>
-              <option value="Q4">Q4. 최종수요적 원시산업형 (영향력&lt;1, 감응도&lt;1)</option>
-            </select>
-          </div>
-          <div class="field-group">
-            <label for="linkage-sort">정렬 기준</label>
-            <select id="linkage-sort">
-              <option value="power">영향력계수 높은 순</option>
-              <option value="sensitivity">감응도계수 높은 순</option>
-              <option value="prod_mult">생산유발계수 높은 순</option>
-              <option value="va_mult">부가가치유발계수 높은 순</option>
-              <option value="imp_mult">수입유발계수 높은 순</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="table-wrap">
-          <table id="linkage-table" class="data-table"></table>
-        </div>
-      </section>
-
-      <!-- TAB 5 -->
-      <section id="tab-final-demand" class="tab-panel card">
-        <div class="panel-header">
-          <div>
-            <h2>최종수요 항목별 유발효과 분석</h2>
-            <p class="panel-desc">민간소비, 정부소비, 설비·건설투자(고정자본형성), 수출 등 최종수요 항목별 생산·부가가치·수입 유발 규모와 계수를 비교합니다.</p>
-          </div>
-          <div class="unit-badge">유발액: 백만원 · 구성비: % · 유발계수: 원/원</div>
-        </div>
-
-        <div class="table-wrap">
-          <table id="fd-summary-table" class="data-table"></table>
-        </div>
-
-        <div class="sub-card" style="margin-top: 1.25rem;">
-          <h3>특정 산업의 최종수요 항목별 의존도 조회</h3>
-          <div class="controls-grid">
-            <div class="field-group">
-              <label for="fd-sector-search">산업 검색</label>
-              <input type="text" id="fd-sector-search" placeholder="산업명/코드 입력..." />
-            </div>
-            <div class="field-group span-2">
-              <label for="fd-sector-select">산업 선택</label>
-              <select id="fd-sector-select"></select>
-            </div>
-            <div class="field-group align-end">
-              <button id="btn-run-fd-sector" class="btn btn-primary">산업별 조회</button>
-            </div>
-          </div>
-          <div id="fd-sector-result" class="table-wrap"></div>
         </div>
       </section>
     </div>
   </main>
 
-  <footer class="app-footer">
-    <p>
-      <strong>자료 출처:</strong> 한국은행 경제통계시스템(ECOS) 「2023년 산업연관표(연장표)」 생산자가격 기준 (공공통계 자료) ·
-      본 웹앱은 GitHub Pages 및 Pyodide(WebAssembly) 기반으로 브라우저 내에서 직접 연산되며, 개인정보를 수집·저장하지 않습니다.
-    </p>
+  <footer class="footer">
+    한국은행 ECOS 「2023년 산업연관표(연장표)」 생산자가격 기준 · 브라우저 내 Pyodide 로컬 연산 (개인정보 미수집)
   </footer>
 
   <script src="./app.js"></script>
