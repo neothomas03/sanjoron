@@ -655,3 +655,66 @@ body {
   .kpi-strip, .result-strip { grid-template-columns: repeat(2, 1fr); }
   .linkage-grid { grid-template-columns: 1fr; }
 }
+
+
+.panel-title { margin: 0 0 0.2rem; font-size: 1rem; }
+
+.leak-meter {
+  margin-top: 0.75rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid #f0f2f5;
+}
+
+.leak-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  margin-bottom: 0.35rem;
+}
+
+.leak-bar {
+  display: flex;
+  width: 100%;
+  height: 16px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e5e7eb;
+}
+
+.leak-dom {
+  background: linear-gradient(90deg, #2563eb, #3b82f6);
+  transition: width 0.25s ease;
+}
+
+.leak-imp {
+  background: linear-gradient(90deg, #f97316, #ea580c);
+  transition: width 0.25s ease;
+}
+
+.bar-fill.imp { background: #ea580c; }
+.bar-fill.gain { background: #16a34a; }
+
+.sub-controls {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.85rem;
+}
+
+.slider-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.83rem;
+}
+
+.slider-group input[type="range"] {
+  width: 160px;
+  accent-color: var(--primary);
+}
+
+.ex-panel { display: none; }
+.ex-panel.active { display: block; }

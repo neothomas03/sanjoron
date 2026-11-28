@@ -180,9 +180,13 @@ class IOAnalyzer:
         self.sector_index = {}
         self._parsed_sheets = {}
         self._matrices_ready = False
+        self._tech_ready = False
         self.B_prod = None
         self.B_va = None
         self.B_imp = None
+        self.Ad = None
+        self.Am = None
+        self.va_vec = None
         self.prod_col_sum = None
         self.va_col_sum = None
         self.imp_col_sum = None
@@ -194,6 +198,7 @@ class IOAnalyzer:
         self.dataset_label = label
         self._parsed_sheets = {}
         self._matrices_ready = False
+        self._tech_ready = False
 
         main_sheet = self.wb.sheetnames[0]
         parsed = self._parse_sheet(main_sheet)
@@ -308,8 +313,28 @@ class IOAnalyzer:
 
         self._matrices_ready = True
 
+    def _ensure_tech_matrices(self):
+        if self._tech_ready:
+            return
+        self._ensure_matrices()
+        n = len(self.sectors)
+        ad_sheet = self._parse_sheet('국산투입계수(Ad)')
+        am_sheet = self._parse_sheet('수입투입계수(Am)')
+        tot_sheet = self._parse_sheet('A표_총거래표(생산자)')
+
+        self.Ad = np.array([row[:n] for row in ad_sheet['data'][:n]], dtype=np.float64)
+        self.Am = np.array([row[:n] for row in am_sheet['data'][:n]], dtype=np.float64)
+
+        # Value-added coefficient vector v_j = VA_j / Total_Output_j
+        va_idx = tot_sheet['row_codes'].index('9690')
+        out_idx = tot_sheet['row_codes'].index('9790')
+        va_vals = np.array(tot_sheet['data'][va_idx][:n], dtype=np.float64)
+        out_vals = np.array(tot_sheet['data'][out_idx][:n], dtype=np.float64)
+        self.va_vec = np.divide(va_vals, out_vals, out=np.zeros_like(va_vals), where=out_vals > 0)
+        self._tech_ready = True
+
     def get_sheet_preview(self, sheet_name: str, row_query: str = '', col_query: str = '',
-                          max_rows: int = 60, max_cols: int = 18):
+                          max_rows: int = 60, max_cols: int = 16):
         p = self._parse_sheet(sheet_name)
         rq = row_query.strip().lower()
         cq = col_query.strip().lower()
@@ -380,17 +405,13 @@ class IOAnalyzer:
         dom_inter_input = _row_val(dom, '9590', idx)
         imp_inter_input = _row_val(imp, '9590', idx)
         va_total = _row_val(tot, '9690', idx)
-        comp_emp = _row_val(tot, '9610', idx)
-        op_surplus = _row_val(tot, '9621', idx)
-        fixed_cap = _row_val(tot, '9622', idx)
-        prod_tax = _row_val(tot, '9630', idx)
 
         inter_demand = _col_val(tot, idx, '9090')
         final_demand = _col_val(tot, idx, '9190')
         export_val = _col_val(tot, idx, '9140')
         import_val = _col_val(tot, idx, '9329')
-        total_supply = _col_val(tot, idx, '9390')
 
+        # Top 10 backward inputs (total)
         in_list = []
         for i in range(n):
             val = tot['data'][i][idx]
@@ -403,6 +424,7 @@ class IOAnalyzer:
                 })
         in_list.sort(key=lambda x: x['value'], reverse=True)
 
+        # Top 10 forward outputs (total)
         out_list = []
         for j in range(n):
             val = tot['data'][idx][j]
@@ -415,41 +437,68 @@ class IOAnalyzer:
                 })
         out_list.sort(key=lambda x: x['value'], reverse=True)
 
+        # Top 10 induced import items (column idx of B_imp = M[:, idx])
+        imp_mult_total = float(self.imp_col_sum[idx])
+        top_induced_imports = []
+        for i in range(n):
+            c_val = float(self.B_imp[i, idx])
+            if c_val > 1e-6:
+                top_induced_imports.append({
+                    'code': self.sectors[i]['code'],
+                    'name': self.sectors[i]['name'],
+                    'coeff': round(c_val, 5),
+                    'per_1trillion': round(c_val * 1000000.0, 1),  # 백만원 (1조원 최종수요당)
+                    'share_pct': round((c_val / imp_mult_total * 100.0) if imp_mult_total > 0 else 0.0, 2),
+                })
+        top_induced_imports.sort(key=lambda x: x['coeff'], reverse=True)
+
+        # Direct imported intermediate inputs Top 10
+        direct_imp_inputs = []
+        for i in range(n):
+            val = imp['data'][i][idx]
+            if val > 0:
+                direct_imp_inputs.append({
+                    'code': self.sectors[i]['code'],
+                    'name': self.sectors[i]['name'],
+                    'value': round(val, 2),
+                    'share_pct': round((val / imp_inter_input * 100.0) if imp_inter_input > 0 else 0.0, 2),
+                })
+        direct_imp_inputs.sort(key=lambda x: x['value'], reverse=True)
+
         va_rate = (va_total / total_output * 100.0) if total_output > 0 else 0.0
         inter_rate = (inter_input / total_output * 100.0) if total_output > 0 else 0.0
         imp_dep_rate = (imp_inter_input / inter_input * 100.0) if inter_input > 0 else 0.0
 
+        va_mult = float(self.va_col_sum[idx])
+        imp_mult = float(self.imp_col_sum[idx])
+
         return {
             'sector': self.sectors[idx],
-            'unit_money': '백만원',
-            'unit_coeff': '원/원 (무차원)',
-            'unit_index': '지수 (전산업 평균 = 1.0)',
             'kpi': {
                 'total_output': round(total_output, 2),
                 'inter_input': round(inter_input, 2),
                 'dom_inter_input': round(dom_inter_input, 2),
                 'imp_inter_input': round(imp_inter_input, 2),
                 'va_total': round(va_total, 2),
-                'comp_emp': round(comp_emp, 2),
-                'op_surplus': round(op_surplus, 2),
-                'fixed_cap': round(fixed_cap, 2),
-                'prod_tax': round(prod_tax, 2),
                 'inter_demand': round(inter_demand, 2),
                 'final_demand': round(final_demand, 2),
                 'export_val': round(export_val, 2),
                 'import_val': round(import_val, 2),
-                'total_supply': round(total_supply, 2),
                 'va_rate_pct': round(va_rate, 2),
                 'inter_rate_pct': round(inter_rate, 2),
                 'imp_dep_rate_pct': round(imp_dep_rate, 2),
                 'prod_multiplier': round(float(self.prod_col_sum[idx]), 4),
-                'va_multiplier': round(float(self.va_col_sum[idx]), 4),
-                'imp_multiplier': round(float(self.imp_col_sum[idx]), 4),
+                'va_multiplier': round(va_mult, 4),
+                'imp_multiplier': round(imp_mult, 4),
+                'dom_retain_pct': round(va_mult * 100.0, 2),
+                'imp_leak_pct': round(imp_mult * 100.0, 2),
                 'power_dispersion': round(float(self.power_disp[idx]), 4),
                 'sensitivity_dispersion': round(float(self.sens_disp[idx]), 4),
             },
             'top_inputs': in_list[:10],
             'top_outputs': out_list[:10],
+            'top_induced_imports': top_induced_imports[:10],
+            'direct_imp_inputs': direct_imp_inputs[:10],
         }
 
     def run_shock_simulation(self, shocks: list):
@@ -472,7 +521,7 @@ class IOAnalyzer:
 
         total_shock = float(np.sum(dy))
         if total_shock == 0.0:
-            raise ValueError('최종수요 충격 금액 합계가 0입니다. 0이 아닌 금액을 입력해 주세요.')
+            raise ValueError('최종수요 충격 금액 합계가 0입니다.')
 
         dx = self.B_prod @ dy
         dv = self.B_va @ dy
@@ -482,13 +531,10 @@ class IOAnalyzer:
         total_va = float(np.sum(dv))
         total_imp = float(np.sum(dm))
 
-        direct_prod = total_shock
-        indirect_prod = total_prod - direct_prod
-
-        sector_effects = []
+        all_effects = []
         for i in range(n):
             if abs(dx[i]) > 1e-6 or abs(dv[i]) > 1e-6 or abs(dm[i]) > 1e-6:
-                sector_effects.append({
+                all_effects.append({
                     'code': self.sectors[i]['code'],
                     'name': self.sectors[i]['name'],
                     'direct_shock': round(float(dy[i]), 2),
@@ -497,28 +543,176 @@ class IOAnalyzer:
                     'va_effect': round(float(dv[i]), 2),
                     'imp_effect': round(float(dm[i]), 2),
                     'prod_share_pct': round(float(dx[i] / total_prod * 100.0) if total_prod != 0 else 0.0, 2),
+                    'imp_share_pct': round(float(dm[i] / total_imp * 100.0) if total_imp != 0 else 0.0, 2),
                 })
 
-        sector_effects.sort(key=lambda x: abs(x['prod_effect']), reverse=True)
+        top_prod = sorted(all_effects, key=lambda x: abs(x['prod_effect']), reverse=True)[:15]
+        top_imp = sorted(
+            [e for e in all_effects if abs(e['imp_effect']) > 1e-4],
+            key=lambda x: abs(x['imp_effect']),
+            reverse=True
+        )[:15]
 
         return {
-            'unit_money': '백만원',
-            'unit_coeff': '원/원 (무차원)',
             'applied_shocks': applied,
             'summary': {
                 'total_shock': round(total_shock, 2),
                 'total_prod': round(total_prod, 2),
-                'direct_prod': round(direct_prod, 2),
-                'indirect_prod': round(indirect_prod, 2),
+                'direct_prod': round(total_shock, 2),
+                'indirect_prod': round(total_prod - total_shock, 2),
                 'total_va': round(total_va, 2),
                 'total_imp': round(total_imp, 2),
                 'va_plus_imp': round(total_va + total_imp, 2),
                 'prod_multiplier': round(total_prod / total_shock, 4),
                 'va_multiplier': round(total_va / total_shock, 4),
                 'imp_multiplier': round(total_imp / total_shock, 4),
+                'dom_retain_pct': round(total_va / total_shock * 100.0, 2),
+                'imp_leak_pct': round(total_imp / total_shock * 100.0, 2),
             },
-            'top_effects': sector_effects[:20],
-            'all_effects': sector_effects,
+            'top_effects': top_prod,
+            'top_imp_effects': top_imp,
+            'all_effects': sorted(all_effects, key=lambda x: abs(x['prod_effect']), reverse=True),
+        }
+
+    def run_import_substitution(self, sector_code: str, sub_rate_pct: float = 20.0, demand_amount: float = 1000000.0):
+        """
+        소부장 국산화(수입대체) 시뮬레이터:
+        선택 산업의 수입 중간투입계수 Am[:, j] 중 sub_rate_pct(%)를 국산 Ad[:, j]로 전환했을 때
+        새로운 레온티에프 역행렬 B_new = (I - Ad_new)^(-1) 기반 파급효과 변화 산출.
+        """
+        if sector_code not in self.sector_index:
+            raise ValueError(f'존재하지 않는 산업 코드입니다: {sector_code}')
+        self._ensure_tech_matrices()
+
+        idx = self.sector_index[sector_code]
+        n = len(self.sectors)
+        r = max(0.0, min(100.0, float(sub_rate_pct))) / 100.0
+        amt = float(demand_amount)
+
+        Ad_new = self.Ad.copy()
+        Am_new = self.Am.copy()
+        delta = Am_new[:, idx] * r
+        Ad_new[:, idx] += delta
+        Am_new[:, idx] -= delta
+
+        I = np.eye(n, dtype=np.float64)
+        B_new = np.linalg.inv(I - Ad_new)
+        M_new = Am_new @ B_new
+        V_new = self.va_vec[:, None] * B_new
+
+        # Before vs After for target sector idx
+        b_prod_old = float(self.prod_col_sum[idx])
+        b_va_old = float(self.va_col_sum[idx])
+        b_imp_old = float(self.imp_col_sum[idx])
+
+        b_prod_new = float(B_new[:, idx].sum())
+        b_va_new = float(V_new[:, idx].sum())
+        b_imp_new = float(M_new[:, idx].sum())
+
+        # Industry-level production gains & import savings for demand_amount
+        dx_gain = (B_new[:, idx] - self.B_prod[:, idx]) * amt
+        dm_save = (self.B_imp[:, idx] - M_new[:, idx]) * amt
+
+        top_prod_gains = []
+        top_imp_savings = []
+        for i in range(n):
+            if dx_gain[i] > 1e-3:
+                top_prod_gains.append({
+                    'code': self.sectors[i]['code'],
+                    'name': self.sectors[i]['name'],
+                    'gain': round(float(dx_gain[i]), 1),
+                })
+            if dm_save[i] > 1e-3:
+                top_imp_savings.append({
+                    'code': self.sectors[i]['code'],
+                    'name': self.sectors[i]['name'],
+                    'saving': round(float(dm_save[i]), 1),
+                })
+
+        top_prod_gains.sort(key=lambda x: x['gain'], reverse=True)
+        top_imp_savings.sort(key=lambda x: x['saving'], reverse=True)
+
+        return {
+            'sector': self.sectors[idx],
+            'sub_rate_pct': round(r * 100.0, 1),
+            'demand_amount': round(amt, 1),
+            'before': {
+                'prod_mult': round(b_prod_old, 4),
+                'va_mult': round(b_va_old, 4),
+                'imp_mult': round(b_imp_old, 4),
+                'prod_amt': round(b_prod_old * amt, 1),
+                'va_amt': round(b_va_old * amt, 1),
+                'imp_amt': round(b_imp_old * amt, 1),
+            },
+            'after': {
+                'prod_mult': round(b_prod_new, 4),
+                'va_mult': round(b_va_new, 4),
+                'imp_mult': round(b_imp_new, 4),
+                'prod_amt': round(b_prod_new * amt, 1),
+                'va_amt': round(b_va_new * amt, 1),
+                'imp_amt': round(b_imp_new * amt, 1),
+            },
+            'diff': {
+                'prod_mult': round(b_prod_new - b_prod_old, 4),
+                'va_mult': round(b_va_new - b_va_old, 4),
+                'imp_mult': round(b_imp_new - b_imp_old, 4),
+                'prod_gain': round((b_prod_new - b_prod_old) * amt, 1),
+                'va_gain': round((b_va_new - b_va_old) * amt, 1),
+                'imp_saving': round((b_imp_old - b_imp_new) * amt, 1),
+            },
+            'top_prod_gains': top_prod_gains[:10],
+            'top_imp_savings': top_imp_savings[:10],
+        }
+
+    def run_price_shock(self, mode: str = 'fx_all', shock_pct: float = 10.0, target_code: str = ''):
+        """
+        환율·수입물가 파급 시뮬레이터 (Leontief 가격모형):
+        dP^d = (I - Ad^T)^(-1) @ Am^T @ dP^m = B_prod^T @ (Am^T @ dP^m)
+        Direct impact = Am^T @ dP^m, Indirect impact = dP^d - Direct impact.
+        """
+        self._ensure_tech_matrices()
+        n = len(self.sectors)
+        pct = float(shock_pct)
+        dpm = np.zeros(n, dtype=np.float64)
+
+        if mode == 'fx_all':
+            dpm[:] = pct
+            scenario_label = f'전면 환율·수입물가 {pct:+.1f}% 변동'
+        else:
+            if target_code not in self.sector_index:
+                raise ValueError(f'존재하지 않는 수입 품목 코드입니다: {target_code}')
+            t_idx = self.sector_index[target_code]
+            dpm[t_idx] = pct
+            scenario_label = f'[{target_code}] {self.sectors[t_idx]["name"]} 수입가격 {pct:+.1f}% 변동'
+
+        direct_dp = self.Am.T @ dpm
+        total_dp = self.B_prod.T @ direct_dp
+        indirect_dp = total_dp - direct_dp
+
+        items = []
+        for i in range(n):
+            items.append({
+                'code': self.sectors[i]['code'],
+                'name': self.sectors[i]['name'],
+                'total_pct': round(float(total_dp[i]), 3),
+                'direct_pct': round(float(direct_dp[i]), 3),
+                'indirect_pct': round(float(indirect_dp[i]), 3),
+                'imp_mult': round(float(self.imp_col_sum[i]), 4),
+            })
+
+        items.sort(key=lambda x: abs(x['total_pct']), reverse=True)
+
+        return {
+            'scenario_label': scenario_label,
+            'mode': mode,
+            'shock_pct': pct,
+            'summary': {
+                'mean_pct': round(float(np.mean(total_dp)), 3),
+                'max_sector': items[0] if items else None,
+                'min_sector': min(items, key=lambda x: x['total_pct']) if items else None,
+            },
+            'top_items': items[:20],
+            'all_items': items,
         }
 
     def get_linkage_analysis(self):
@@ -531,13 +725,13 @@ class IOAnalyzer:
             p = float(self.power_disp[i])
             s = float(self.sens_disp[i])
             if p >= 1.0 and s >= 1.0:
-                q, q_label = 'Q1', '중간수요적 제조형 (핵심 기간산업)'
+                q, q_label = 'Q1', '중간수요적 제조형 (핵심)'
             elif p >= 1.0 and s < 1.0:
-                q, q_label = 'Q2', '최종수요적 제조형 (후방연쇄 강함)'
+                q, q_label = 'Q2', '최종수요적 제조형 (후방)'
             elif p < 1.0 and s >= 1.0:
-                q, q_label = 'Q3', '중간수요적 원시산업형 (전방연쇄 강함)'
+                q, q_label = 'Q3', '중간수요적 원시형 (전방)'
             else:
-                q, q_label = 'Q4', '최종수요적 원시산업형 (독립형)'
+                q, q_label = 'Q4', '최종수요적 원시형 (독립)'
             quad_counts[q] += 1
             items.append({
                 'code': self.sectors[i]['code'],
@@ -552,8 +746,6 @@ class IOAnalyzer:
             })
 
         return {
-            'unit_index': '지수 (전산업 평균 = 1.0)',
-            'unit_coeff': '원/원 (무차원)',
             'quad_counts': quad_counts,
             'items': items,
         }
@@ -563,9 +755,10 @@ class IOAnalyzer:
         v_sheet = self._parse_sheet('최종수요 항목별 부가가치유발액')
         m_sheet = self._parse_sheet('최종수요 항목별 수입유발액')
 
-        categories = []
-        for j, (cc, cn) in enumerate(zip(p_sheet['col_codes'], p_sheet['col_names'])):
-            categories.append({'idx': j, 'code': cc, 'name': cn})
+        categories = [
+            {'idx': j, 'code': cc, 'name': cn}
+            for j, (cc, cn) in enumerate(zip(p_sheet['col_codes'], p_sheet['col_names']))
+        ]
 
         def _extract_summary(sheet):
             res = {}
@@ -576,10 +769,6 @@ class IOAnalyzer:
                 else:
                     res[key] = [0.0] * len(categories)
             return res
-
-        prod_sum = _extract_summary(p_sheet)
-        va_sum = _extract_summary(v_sheet)
-        imp_sum = _extract_summary(m_sheet)
 
         sector_detail = None
         if sector_code and sector_code in self.sector_index:
@@ -592,13 +781,10 @@ class IOAnalyzer:
             }
 
         return {
-            'unit_money': '백만원',
-            'unit_share': '%',
-            'unit_coeff': '원/원 (무차원)',
             'categories': categories,
-            'prod': prod_sum,
-            'va': va_sum,
-            'imp': imp_sum,
+            'prod': _extract_summary(p_sheet),
+            'va': _extract_summary(v_sheet),
+            'imp': _extract_summary(m_sheet),
             'sector_detail': sector_detail,
         }
 
@@ -607,31 +793,32 @@ ANALYZER = IOAnalyzer()
 
 
 def load_excel(raw_bytes, label=''):
-    res = ANALYZER.load_workbook_bytes(bytes(raw_bytes), label)
-    return json.dumps(res, ensure_ascii=False)
+    return json.dumps(ANALYZER.load_workbook_bytes(bytes(raw_bytes), label), ensure_ascii=False)
 
 
-def get_sheet_preview(sheet_name, row_query='', col_query='', max_rows=60, max_cols=18):
-    res = ANALYZER.get_sheet_preview(sheet_name, row_query, col_query, int(max_rows), int(max_cols))
-    return json.dumps(res, ensure_ascii=False)
+def get_sheet_preview(sheet_name, row_query='', col_query='', max_rows=60, max_cols=16):
+    return json.dumps(ANALYZER.get_sheet_preview(sheet_name, row_query, col_query, int(max_rows), int(max_cols)), ensure_ascii=False)
 
 
 def get_sector_profile(sector_code):
-    res = ANALYZER.get_sector_profile(sector_code)
-    return json.dumps(res, ensure_ascii=False)
+    return json.dumps(ANALYZER.get_sector_profile(sector_code), ensure_ascii=False)
 
 
 def run_shock_simulation(shocks_json):
-    shocks = json.loads(shocks_json)
-    res = ANALYZER.run_shock_simulation(shocks)
-    return json.dumps(res, ensure_ascii=False)
+    return json.dumps(ANALYZER.run_shock_simulation(json.loads(shocks_json)), ensure_ascii=False)
+
+
+def run_import_substitution(sector_code, sub_rate_pct=20.0, demand_amount=1000000.0):
+    return json.dumps(ANALYZER.run_import_substitution(sector_code, float(sub_rate_pct), float(demand_amount)), ensure_ascii=False)
+
+
+def run_price_shock(mode='fx_all', shock_pct=10.0, target_code=''):
+    return json.dumps(ANALYZER.run_price_shock(mode, float(shock_pct), target_code), ensure_ascii=False)
 
 
 def get_linkage_analysis():
-    res = ANALYZER.get_linkage_analysis()
-    return json.dumps(res, ensure_ascii=False)
+    return json.dumps(ANALYZER.get_linkage_analysis(), ensure_ascii=False)
 
 
 def get_final_demand_analysis(sector_code=''):
-    res = ANALYZER.get_final_demand_analysis(sector_code)
-    return json.dumps(res, ensure_ascii=False)
+    return json.dumps(ANALYZER.get_final_demand_analysis(sector_code), ensure_ascii=False)

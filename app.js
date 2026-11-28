@@ -1,4 +1,4 @@
-/* app.js - Compact & instant-search UI controller for 2023 IO Analyzer */
+/* app.js - v3: Import Inducement, Import Substitution Lab & FX/Price Shock Model */
 
 const state = {
   worker: null,
@@ -10,6 +10,9 @@ const state = {
   currentCode: '',
   shocks: [],
   lastShockResult: null,
+  shockView: 'prod',
+  lastPriceResult: null,
+  priceMode: 'fx_all',
   linkageData: null,
   quadFilter: 'ALL',
   fdData: null,
@@ -19,8 +22,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 
 function setStatus(text, mode = 'loading') {
-  const el = $('engine-status');
-  el.className = `status-badge ${mode}`;
+  $('engine-status').className = `status-badge ${mode}`;
   $('status-text').textContent = text;
 }
 
@@ -62,7 +64,7 @@ function initWorker() {
     if (msg.ok) h.resolve(msg.data);
     else h.reject(new Error(msg.error || '오류 발생'));
   };
-  state.worker.onerror = (err) => setStatus('워커 오류', 'error');
+  state.worker.onerror = () => setStatus('워커 오류', 'error');
 
   callWorker('init')
     .then(() => {
@@ -76,12 +78,10 @@ function initWorker() {
 /* Dataset Loading */
 async function loadSelectedExcel() {
   const btn = state.selectedDatasetBtn || document.querySelector('#dataset-seg .seg-btn.active');
-  const url = btn.dataset.url;
-  const label = btn.dataset.label;
   $('btn-load-excel').disabled = true;
   $('btn-quick-start').disabled = true;
   try {
-    const info = await callWorker('load_url', { url, label });
+    const info = await callWorker('load_url', { url: btn.dataset.url, label: btn.dataset.label });
     onDatasetLoaded(info);
   } catch (err) {
     setStatus('로딩 오류', 'error');
@@ -113,6 +113,7 @@ function onDatasetLoaded(info) {
   state.sectors = info.sectors || [];
   state.shocks = [];
   state.lastShockResult = null;
+  state.lastPriceResult = null;
   state.linkageData = null;
   state.fdData = null;
 
@@ -121,17 +122,24 @@ function onDatasetLoaded(info) {
   $('dataset-summary').textContent = `${info.label} · ${info.year} ${info.price_basis} · ${info.sector_count}개 산업`;
   setStatus(`${info.label} 완료`, 'ready');
 
-  // Populate sheet selector
   $('sheet-select').innerHTML = info.sheetnames
     .map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`)
     .join('');
 
+  $('price-item-select').innerHTML = state.sectors
+    .map((s) => `<option value="${escHtml(s.code)}">[${escHtml(s.code)}] ${escHtml(s.name)}</option>`)
+    .join('');
+
   $('shock-queue').classList.add('hidden');
   $('shock-result').classList.add('hidden');
+  $('sub-result').classList.add('hidden');
+  $('price-result').classList.add('hidden');
   $('industry-search').value = '';
 
   if (state.sectors.length > 0) {
-    selectIndustry(state.sectors[0].code);
+    // Default to a representative sector if available (e.g. C09 or index 0)
+    const def = state.sectors.find((s) => s.code === 'C09' || s.name.includes('반도체')) || state.sectors[0];
+    selectIndustry(def.code);
   }
   loadSheetPreview();
 }
@@ -171,7 +179,9 @@ async function selectIndustry(code) {
   const sec = state.sectors.find((s) => s.code === code);
   if (!sec) return;
   state.currentCode = code;
-  $('selected-industry-tag').textContent = `[${sec.code}] ${sec.name}`;
+  const tagText = `[${sec.code}] ${sec.name}`;
+  $('selected-industry-tag').textContent = tagText;
+  $('sub-target-tag').textContent = `대상 산업: ${tagText}`;
   $('industry-search').value = '';
 
   try {
@@ -181,7 +191,7 @@ async function selectIndustry(code) {
       callWorker('final_demand', { sectorCode: code }),
     ]);
     state.fdData = fd;
-    renderProfileAndTrade(profile);
+    renderProfile(profile);
     renderFinalDemand(fd);
     await runShockSim();
     setStatus(`${state.dataset.label} 준비`, 'ready');
@@ -191,7 +201,7 @@ async function selectIndustry(code) {
   }
 }
 
-function renderProfileAndTrade(res) {
+function renderProfile(res) {
   const k = res.kpi;
   $('kpi-strip').innerHTML = `
     <div class="kpi-box">
@@ -206,8 +216,8 @@ function renderProfileAndTrade(res) {
     </div>
     <div class="kpi-box">
       <div class="kpi-k">부가가치 / 수입유발계수</div>
-      <div class="kpi-v">${fmtNum(k.va_multiplier, 4)} / ${fmtNum(k.imp_multiplier, 4)}</div>
-      <div class="kpi-u">원/원 (합계 = 1.0)</div>
+      <div class="kpi-v">${fmtNum(k.va_multiplier, 4)} / <span style="color:#ea580c;">${fmtNum(k.imp_multiplier, 4)}</span></div>
+      <div class="kpi-u">원/원 (국내잔존 + 수입누출 = 1.0)</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">영향력 / 감응도계수</div>
@@ -217,11 +227,26 @@ function renderProfileAndTrade(res) {
   `;
   $('kpi-strip').classList.remove('hidden');
 
-  renderMiniBars($('top-inputs-list'), res.top_inputs, false);
-  renderMiniBars($('top-outputs-list'), res.top_outputs, true);
+  // Import Leakage Gauge
+  $('leak-dom-bar').style.width = `${Math.max(0, Math.min(100, k.dom_retain_pct))}%`;
+  $('leak-imp-bar').style.width = `${Math.max(0, Math.min(100, k.imp_leak_pct))}%`;
+  $('leak-summary-text').innerHTML =
+    `<span style="color:#1d4ed8;font-weight:700;">국내 부가가치 잔존 ${k.dom_retain_pct}%</span> · ` +
+    `<span style="color:#ea580c;font-weight:700;">해외 수입 누출 ${k.imp_leak_pct}%</span>`;
+  $('leak-meter').classList.remove('hidden');
+
+  // Render induced import items Top 10
+  renderMiniBars(
+    $('top-induced-imports'),
+    res.top_induced_imports.map((x) => ({ code: x.code, name: x.name, value: x.per_1trillion, share_pct: x.share_pct })),
+    'imp'
+  );
+  renderMiniBars($('direct-imp-inputs'), res.direct_imp_inputs, 'imp');
+  renderMiniBars($('top-inputs-list'), res.top_inputs, '');
+  renderMiniBars($('top-outputs-list'), res.top_outputs, 'alt');
 }
 
-function renderMiniBars(el, items, alt = false) {
+function renderMiniBars(el, items, colorCls = '') {
   if (!items || items.length === 0) {
     el.innerHTML = '<div class="micro-note">해당 거래 내역이 없습니다.</div>';
     return;
@@ -230,17 +255,20 @@ function renderMiniBars(el, items, alt = false) {
   el.innerHTML = items
     .map((it) => {
       const w = Math.min(100, (Math.abs(it.value) / maxV) * 100).toFixed(1);
+      const valText = it.share_pct !== undefined
+        ? `${fmtNum(it.value, 0)} (${it.share_pct}%)`
+        : `${fmtNum(it.value, 0)} 백만원`;
       return `
         <div class="bar-row">
           <div class="bar-label" title="[${escHtml(it.code)}] ${escHtml(it.name)}">[${escHtml(it.code)}] ${escHtml(it.name)}</div>
-          <div class="bar-track"><div class="bar-fill ${alt ? 'alt' : ''}" style="width:${w}%"></div></div>
-          <div class="bar-val">${fmtNum(it.value, 0)} (${it.share_pct}%)</div>
+          <div class="bar-track"><div class="bar-fill ${colorCls}" style="width:${w}%"></div></div>
+          <div class="bar-val">${valText}</div>
         </div>`;
     })
     .join('');
 }
 
-/* Compact Shock Simulator */
+/* TAB 1-SUB 1: Shock Simulator */
 function renderShockQueue() {
   const qEl = $('shock-queue');
   if (state.shocks.length === 0) {
@@ -317,32 +345,70 @@ function renderShockResult(res) {
       <div class="kpi-u">백만원 · 승수 ${fmtNum(s.prod_multiplier, 4)}</div>
     </div>
     <div class="kpi-box">
-      <div class="kpi-k">부가가치유발 (ΔV)</div>
-      <div class="kpi-v">${fmtNum(s.total_va, 0)}</div>
-      <div class="kpi-u">백만원 · 계수 ${fmtNum(s.va_multiplier, 4)}</div>
+      <div class="kpi-k">국내 부가가치유발 (ΔV)</div>
+      <div class="kpi-v" style="color:#15803d;">${fmtNum(s.total_va, 0)}</div>
+      <div class="kpi-u">백만원 · 잔존율 ${s.dom_retain_pct}%</div>
     </div>
     <div class="kpi-box">
-      <div class="kpi-k">수입유발 (ΔM)</div>
-      <div class="kpi-v">${fmtNum(s.total_imp, 0)}</div>
-      <div class="kpi-u">백만원 · 계수 ${fmtNum(s.imp_multiplier, 4)}</div>
+      <div class="kpi-k">해외 수입유발 (ΔM)</div>
+      <div class="kpi-v" style="color:#ea580c;">${fmtNum(s.total_imp, 0)}</div>
+      <div class="kpi-u">백만원 · 누출률 ${s.imp_leak_pct}%</div>
     </div>
   `;
 
   $('shock-identity').textContent =
-    `Top 15 파급 산업 · 항등식 검증: ΔV(${fmtNum(s.total_va, 1)}) + ΔM(${fmtNum(s.total_imp, 1)}) = ${fmtNum(s.va_plus_imp, 1)} 백만원`;
+    `항등식 검증: ΔV(${fmtNum(s.total_va, 1)}) + ΔM(${fmtNum(s.total_imp, 1)}) = ${fmtNum(s.va_plus_imp, 1)} 백만원`;
 
-  const top = res.top_effects.slice(0, 15);
+  renderShockTable();
+  $('shock-result').classList.remove('hidden');
+}
+
+function renderShockTable() {
+  const res = state.lastShockResult;
+  if (!res) return;
+
+  if (state.shockView === 'imp') {
+    const top = res.top_imp_effects || [];
+    const maxV = Math.max(...top.map((e) => Math.abs(e.imp_effect)), 1);
+    let html = `
+      <thead>
+        <tr>
+          <th>순위</th><th>코드</th><th>수입유발 품목명</th>
+          <th>수입유발액 (백만원)</th><th>수입유발 비중</th><th>동일부문 생산유발 (백만원)</th>
+        </tr>
+      </thead><tbody>`;
+    top.forEach((e, i) => {
+      const pctW = Math.min(100, (Math.abs(e.imp_effect) / maxV) * 100).toFixed(1);
+      html += `
+        <tr>
+          <td class="num">${i + 1}</td>
+          <td class="code-cell">${escHtml(e.code)}</td>
+          <td>${escHtml(e.name)}</td>
+          <td class="num"><strong style="color:#ea580c;">${fmtNum(e.imp_effect, 1)}</strong></td>
+          <td class="num">
+            <span class="inline-bar-wrap">
+              <span class="inline-bar"><span style="width:${pctW}%;background:#ea580c;"></span></span>
+              ${fmtNum(e.imp_share_pct, 1)}%
+            </span>
+          </td>
+          <td class="num">${fmtNum(e.prod_effect, 1)}</td>
+        </tr>`;
+    });
+    html += '</tbody>';
+    $('shock-table').innerHTML = html;
+    return;
+  }
+
+  const top = res.top_effects || [];
   const maxP = Math.max(...top.map((e) => Math.abs(e.prod_effect)), 1);
-
   let html = `
     <thead>
       <tr>
         <th>순위</th><th>코드</th><th>산업명</th>
         <th>생산유발 (백만원)</th><th>간접유발 (백만원)</th>
-        <th>부가가치 (백만원)</th><th>수입유발 (백만원)</th><th>비중</th>
+        <th>부가가치 (백만원)</th><th>수입유발 (백만원)</th><th>생산비중</th>
       </tr>
     </thead><tbody>`;
-
   top.forEach((e, i) => {
     const pctW = Math.min(100, (Math.abs(e.prod_effect) / maxP) * 100).toFixed(1);
     html += `
@@ -353,7 +419,7 @@ function renderShockResult(res) {
         <td class="num"><strong>${fmtNum(e.prod_effect, 1)}</strong></td>
         <td class="num">${fmtNum(e.indirect_effect, 1)}</td>
         <td class="num">${fmtNum(e.va_effect, 1)}</td>
-        <td class="num">${fmtNum(e.imp_effect, 1)}</td>
+        <td class="num" style="color:#ea580c;">${fmtNum(e.imp_effect, 1)}</td>
         <td class="num">
           <span class="inline-bar-wrap">
             <span class="inline-bar"><span style="width:${pctW}%"></span></span>
@@ -364,22 +430,176 @@ function renderShockResult(res) {
   });
   html += '</tbody>';
   $('shock-table').innerHTML = html;
-  $('shock-result').classList.remove('hidden');
 }
 
 function exportShockCsv() {
   if (!state.lastShockResult) return;
-  const rows = [['코드', '산업명', '직접충격(백만원)', '생산유발(백만원)', '간접유발(백만원)', '부가가치유발(백만원)', '수입유발(백만원)', '비중(%)']];
+  const rows = [['코드', '산업명', '직접충격(백만원)', '생산유발(백만원)', '간접유발(백만원)', '부가가치유발(백만원)', '수입유발(백만원)', '생산비중(%)', '수입비중(%)']];
   for (const e of state.lastShockResult.all_effects) {
-    rows.push([e.code, `"${String(e.name).replace(/"/g, '""')}"`, e.direct_shock, e.prod_effect, e.indirect_effect, e.va_effect, e.imp_effect, e.prod_share_pct]);
+    rows.push([e.code, `"${String(e.name).replace(/"/g, '""')}"`, e.direct_shock, e.prod_effect, e.indirect_effect, e.va_effect, e.imp_effect, e.prod_share_pct, e.imp_share_pct]);
   }
+  downloadCsv(rows, 'io-2023-shock-and-import.csv');
+}
+
+function downloadCsv(rows, filename) {
   const csv = '\uFEFF' + rows.map((r) => r.join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'io-2023-shock.csv';
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+/* TAB 2: Import Substitution (국산화) Lab */
+async function runImportSub() {
+  if (!state.currentCode) return;
+  const rate = Number($('sub-rate-slider').value);
+  try {
+    setStatus('국산화 역행렬 재계산 중...', 'loading');
+    const res = await callWorker('import_sub', {
+      sectorCode: state.currentCode,
+      subRatePct: rate,
+      demandAmount: 1000000.0,
+    });
+    renderImportSub(res);
+    setStatus(`${state.dataset.label} 국산화 분석 완료`, 'ready');
+  } catch (err) {
+    setStatus('계산 오류', 'error');
+    alert(err.message);
+  }
+}
+
+function renderImportSub(res) {
+  const b = res.before, a = res.after, d = res.diff;
+  $('sub-kpis').innerHTML = `
+    <div class="kpi-box">
+      <div class="kpi-k">생산유발계수 변화</div>
+      <div class="kpi-v">${fmtNum(b.prod_mult, 4)} → <span style="color:#1d4ed8;">${fmtNum(a.prod_mult, 4)}</span></div>
+      <div class="kpi-u">+${fmtNum(d.prod_mult, 4)} (1조원당 +${fmtNum(d.prod_gain, 0)} 백만원)</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">부가가치유발계수 변화</div>
+      <div class="kpi-v">${fmtNum(b.va_mult, 4)} → <span style="color:#15803d;">${fmtNum(a.va_mult, 4)}</span></div>
+      <div class="kpi-u">국내 부가가치 +${fmtNum(d.va_gain, 0)} 백만원 추가 창출</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">수입유발계수 감소</div>
+      <div class="kpi-v">${fmtNum(b.imp_mult, 4)} → <span style="color:#ea580c;">${fmtNum(a.imp_mult, 4)}</span></div>
+      <div class="kpi-u">해외 수입 누출 ${fmtNum(d.imp_mult, 4)} 축소</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">수입 절감 효과 (1조원 기준)</div>
+      <div class="kpi-v" style="color:#15803d;">-${fmtNum(d.imp_saving, 0)}</div>
+      <div class="kpi-u">백만원 (무역수지 개선 효과)</div>
+    </div>
+  `;
+
+  renderMiniBars(
+    $('sub-gains-bars'),
+    res.top_prod_gains.map((x) => ({ code: x.code, name: x.name, value: x.gain })),
+    'gain'
+  );
+  renderMiniBars(
+    $('sub-savings-bars'),
+    res.top_imp_savings.map((x) => ({ code: x.code, name: x.name, value: x.saving })),
+    'imp'
+  );
+  $('sub-result').classList.remove('hidden');
+}
+
+/* TAB 3: FX & Import Price Shock (Dual Price Model) */
+async function runPriceShock() {
+  if (!state.dataset) return;
+  const pct = Number($('price-shock-pct').value);
+  if (!Number.isFinite(pct) || pct === 0) {
+    alert('0이 아닌 변동률(%)을 입력해 주세요.');
+    return;
+  }
+  const targetCode = state.priceMode === 'single_item' ? $('price-item-select').value : '';
+  try {
+    setStatus('가격모형 물가 파급 계산 중...', 'loading');
+    const res = await callWorker('price_shock', {
+      mode: state.priceMode,
+      shockPct: pct,
+      targetCode,
+    });
+    state.lastPriceResult = res;
+    renderPriceResult(res);
+    setStatus(`${state.dataset.label} 물가 파급 완료`, 'ready');
+  } catch (err) {
+    setStatus('계산 오류', 'error');
+    alert(err.message);
+  }
+}
+
+function renderPriceResult(res) {
+  const s = res.summary;
+  const mx = s.max_sector || { name: '-', total_pct: 0 };
+  const mn = s.min_sector || { name: '-', total_pct: 0 };
+
+  $('price-kpis').innerHTML = `
+    <div class="kpi-box">
+      <div class="kpi-k">전 산업 평균 물가 변동</div>
+      <div class="kpi-v" style="color:#ea580c;">${s.mean_pct >= 0 ? '+' : ''}${fmtNum(s.mean_pct, 2)}%</div>
+      <div class="kpi-u">단순 평균 생산자물가 상승 압력</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">최고 민감 산업</div>
+      <div class="kpi-v">${mx.total_pct >= 0 ? '+' : ''}${fmtNum(mx.total_pct, 2)}%</div>
+      <div class="kpi-u">${escHtml(mx.name)}</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">최저 민감 산업</div>
+      <div class="kpi-v">${mn.total_pct >= 0 ? '+' : ''}${fmtNum(mn.total_pct, 2)}%</div>
+      <div class="kpi-u">${escHtml(mn.name)}</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">분석 시나리오</div>
+      <div class="kpi-v" style="font-size:0.88rem;">${escHtml(res.scenario_label)}</div>
+      <div class="kpi-u">Leontief 가격모형 (직접+간접)</div>
+    </div>
+  `;
+
+  $('price-scenario-note').textContent = `물가 영향 상위 20개 산업 · 총 상승률(%) = 직접 원가 상승(%) + 간접 파급 상승(%)`;
+
+  const top = res.top_items || [];
+  const maxAbs = Math.max(...top.map((x) => Math.abs(x.total_pct)), 0.1);
+  let html = `
+    <thead>
+      <tr>
+        <th>순위</th><th>코드</th><th>산업명</th>
+        <th>총 물가변동 (%)</th><th>직접 원가 (%)</th><th>간접 파급 (%)</th><th>수입유발계수</th><th>상대 강도</th>
+      </tr>
+    </thead><tbody>`;
+
+  top.forEach((it, idx) => {
+    const w = Math.min(100, (Math.abs(it.total_pct) / maxAbs) * 100).toFixed(1);
+    const sign = it.total_pct >= 0 ? '+' : '';
+    html += `
+      <tr>
+        <td class="num">${idx + 1}</td>
+        <td class="code-cell">${escHtml(it.code)}</td>
+        <td>${escHtml(it.name)}</td>
+        <td class="num"><strong style="color:#ea580c;">${sign}${fmtNum(it.total_pct, 3)}%</strong></td>
+        <td class="num">${it.direct_pct >= 0 ? '+' : ''}${fmtNum(it.direct_pct, 3)}%</td>
+        <td class="num">${it.indirect_pct >= 0 ? '+' : ''}${fmtNum(it.indirect_pct, 3)}%</td>
+        <td class="num">${fmtNum(it.imp_mult, 4)}</td>
+        <td class="num"><span class="inline-bar"><span style="width:${w}%;background:#ea580c;"></span></span></td>
+      </tr>`;
+  });
+  html += '</tbody>';
+  $('price-table').innerHTML = html;
+  $('price-result').classList.remove('hidden');
+}
+
+function exportPriceCsv() {
+  if (!state.lastPriceResult) return;
+  const rows = [['코드', '산업명', '총물가변동(%)', '직접원가(%)', '간접파급(%)', '수입유발계수']];
+  for (const it of state.lastPriceResult.all_items) {
+    rows.push([it.code, `"${String(it.name).replace(/"/g, '""')}"`, it.total_pct, it.direct_pct, it.indirect_pct, it.imp_mult]);
+  }
+  downloadCsv(rows, 'io-2023-price-shock.csv');
 }
 
 /* Final Demand Subtab */
@@ -420,7 +640,7 @@ function renderFinalDemand(d) {
   $('fd-total-table').innerHTML = th;
 }
 
-/* TAB 2: Original 12-Sheet Explorer */
+/* TAB 4: Sheets & Linkage */
 async function loadSheetPreview() {
   if (!state.dataset) return;
   const sheetName = $('sheet-select').value;
@@ -454,7 +674,6 @@ async function loadSheetPreview() {
   }
 }
 
-/* TAB 3: Linkage Analysis */
 async function ensureLinkageLoaded() {
   if (state.linkageData || !state.dataset) return;
   try {
@@ -493,7 +712,7 @@ function renderLinkageScatter(items) {
 
   const r = items.length > 120 ? 2.8 : 4.2;
   for (const it of items) {
-    const tip = `[${it.code}] ${it.name} | 영향력 ${it.power}, 감응도 ${it.sensitivity}`;
+    const tip = `[${it.code}] ${it.name} | 영향력 ${it.power}, 감응도 ${it.sensitivity}, 수입유발 ${it.imp_mult}`;
     svg += `<circle cx="${sx(it.power).toFixed(1)}" cy="${sy(it.sensitivity).toFixed(1)}" r="${r}" fill="${colors[it.quadrant]}" fill-opacity="0.78" stroke="#fff" stroke-width="0.6"><title>${escHtml(tip)}</title></circle>`;
   }
   svg += '</svg>';
@@ -516,7 +735,7 @@ function renderLinkageTable() {
     <thead>
       <tr>
         <th>순위</th><th>코드</th><th>산업명</th><th>유형</th>
-        <th>영향력</th><th>감응도</th><th>생산유발</th><th>부가가치</th><th>수입유발</th>
+        <th>수입유발</th><th>영향력</th><th>감응도</th><th>생산유발</th><th>부가가치</th>
       </tr>
     </thead><tbody>`;
 
@@ -527,11 +746,11 @@ function renderLinkageTable() {
         <td class="code-cell">${escHtml(it.code)}</td>
         <td>${escHtml(it.name)}</td>
         <td><span class="qtag q-${it.quadrant}">${it.quadrant}</span></td>
-        <td class="num"><strong>${fmtNum(it.power, 4)}</strong></td>
-        <td class="num"><strong>${fmtNum(it.sensitivity, 4)}</strong></td>
+        <td class="num"><strong style="color:#ea580c;">${fmtNum(it.imp_mult, 4)}</strong></td>
+        <td class="num">${fmtNum(it.power, 4)}</td>
+        <td class="num">${fmtNum(it.sensitivity, 4)}</td>
         <td class="num">${fmtNum(it.prod_mult, 4)}</td>
         <td class="num">${fmtNum(it.va_mult, 4)}</td>
-        <td class="num">${fmtNum(it.imp_mult, 4)}</td>
       </tr>`;
   });
   html += '</tbody>';
@@ -542,7 +761,6 @@ function renderLinkageTable() {
 document.addEventListener('DOMContentLoaded', () => {
   initWorker();
 
-  // Dataset segmented buttons
   document.querySelectorAll('#dataset-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#dataset-seg .seg-btn').forEach((b) => b.classList.remove('active'));
@@ -561,22 +779,35 @@ document.addEventListener('DOMContentLoaded', () => {
       document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
-      $(btn.dataset.tab).classList.add('active');
-      if (btn.dataset.tab === 'tab-linkage') ensureLinkageLoaded();
+      const target = btn.dataset.tab;
+      $(target).classList.add('active');
+      if (target === 'tab-sub' && $('sub-result').classList.contains('hidden')) runImportSub();
+      if (target === 'tab-price' && !state.lastPriceResult) runPriceShock();
     });
   });
 
-  // Sub Tabs inside Tab 1
-  document.querySelectorAll('.subtab-btn').forEach((btn) => {
+  // Tab 1 subtabs
+  document.querySelectorAll('[data-sub]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.subtab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('[data-sub]').forEach((b) => b.classList.remove('active'));
       document.querySelectorAll('.sub-panel').forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
       $(btn.dataset.sub).classList.add('active');
     });
   });
 
-  // Instant Industry Autocomplete
+  // Tab 4 subtabs
+  document.querySelectorAll('[data-ex]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-ex]').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.ex-panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $(btn.dataset.ex).classList.add('active');
+      if (btn.dataset.ex === 'ex-linkage') ensureLinkageLoaded();
+    });
+  });
+
+  // Autocomplete
   const sInput = $('industry-search');
   sInput.addEventListener('focus', () => renderIndustryDropdown(sInput.value));
   sInput.addEventListener('input', () => renderIndustryDropdown(sInput.value));
@@ -596,20 +827,52 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-run-shock').addEventListener('click', runShockSim);
   $('btn-add-shock').addEventListener('click', addCurrentShock);
   $('shock-amount').addEventListener('keydown', (e) => { if (e.key === 'Enter') runShockSim(); });
-  document.querySelectorAll('.chip-btn').forEach((b) => {
+  document.querySelectorAll('.chip-btn[data-amt]').forEach((b) => {
     b.addEventListener('click', () => {
       $('shock-amount').value = b.dataset.amt;
       runShockSim();
     });
   });
+  document.querySelectorAll('#shock-view-seg .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#shock-view-seg .seg-btn').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.shockView = b.dataset.view;
+      renderShockTable();
+    });
+  });
   $('btn-export-csv').addEventListener('click', exportShockCsv);
 
-  // Final demand total toggle
+  // Import Substitution
+  $('sub-rate-slider').addEventListener('input', (e) => {
+    $('sub-rate-label').textContent = `${e.target.value}%`;
+  });
+  $('btn-run-sub').addEventListener('click', runImportSub);
+
+  // Price Shock
+  document.querySelectorAll('#price-mode-seg .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#price-mode-seg .seg-btn').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.priceMode = b.dataset.mode;
+      $('price-item-select').classList.toggle('hidden', state.priceMode !== 'single_item');
+    });
+  });
+  $('btn-run-price').addEventListener('click', runPriceShock);
+  document.querySelectorAll('.price-preset').forEach((b) => {
+    b.addEventListener('click', () => {
+      $('price-shock-pct').value = b.dataset.pct;
+      runPriceShock();
+    });
+  });
+  $('btn-export-price-csv').addEventListener('click', exportPriceCsv);
+
+  // Final demand toggle
   $('chk-fd-total').addEventListener('change', (e) => {
     $('fd-total-wrap').classList.toggle('hidden', !e.target.checked);
   });
 
-  // Tab 2: Live sheet search (debounced)
+  // Tab 4 sheet search
   const triggerSheet = () => {
     clearTimeout(state.sheetTimer);
     state.sheetTimer = setTimeout(loadSheetPreview, 180);
@@ -618,7 +881,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('row-search').addEventListener('input', triggerSheet);
   $('col-search').addEventListener('input', triggerSheet);
 
-  // Tab 3: Linkage filters
+  // Linkage filters
   document.querySelectorAll('#quad-filter-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#quad-filter-seg .seg-btn').forEach((b) => b.classList.remove('active'));
