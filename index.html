@@ -3,18 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>에코의 2023 산업연관표 연구실 · IO Gacha Analyzer</title>
+  <title>2023 산업연관표 분석기 · 해설가 이코와 함께 읽는 한국 경제</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <!-- Glossy Gacha Lobby Topbar -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-emblem">★</span>
-        <div>
-          <h1>에코의 산업연관표 연구실</h1>
-        </div>
+        <span class="brand-icon" aria-hidden="true">IO</span>
+        <h1>2023 산업연관표 분석기</h1>
         <span id="engine-status" class="status-badge loading">
           <span class="sdot"></span><span id="status-text">초기화 중</span>
         </span>
@@ -27,9 +24,9 @@
           <button class="seg-btn" data-url="./data/io-2023-small.xlsx" data-label="통합소분류(165)">소분류</button>
           <button class="seg-btn" data-url="./data/io-2023-basic.xlsx" data-label="기본부문(380)">기본부문</button>
         </div>
-        <button id="btn-load-excel" class="btn btn-primary" disabled>자료 불러오기</button>
-        <label class="btn btn-ghost" title="로컬 컴퓨터의 .xlsx 파일 직접 열기">
-          로컬 .xlsx
+        <button id="btn-load-excel" class="btn btn-primary" disabled>불러오기</button>
+        <label class="btn btn-ghost" title="로컬 컴퓨터의 한국은행 산업연관표 .xlsx 파일 열기">
+          로컬 파일
           <input type="file" id="local-file-input" accept=".xlsx" hidden />
         </label>
       </div>
@@ -37,190 +34,126 @@
   </header>
 
   <main class="main">
-    <!-- Mascot Lobby Banner (Always accessible, compact & friendly) -->
-    <section class="card mascot-banner">
-      <div class="mascot-stage">
-        <div class="mascot-frame" id="mascot-frame">
-          <!-- Custom image override (hidden unless user uploads one) -->
-          <img id="custom-char-img" class="custom-char-img hidden" alt="커스텀 캐릭터" />
-          <!-- Default Anime SVG Character "에코(Echo)" with 3 dynamic expressions -->
-          <svg id="mascot-svg" class="mascot-svg" viewBox="0 0 180 180" xmlns="http://www.w3.org/2000/svg" aria-label="안내 캐릭터 에코">
+    <!-- Interactive Economics Tutor Character Panel -->
+    <section class="card tutor-card" aria-label="경제 해설가 이코의 설명">
+      <div class="tutor-avatar-col">
+        <div class="tutor-avatar">
+          <!-- Clean Flat-Editorial Friendly Owl Character "이코(Eco)" -->
+          <svg id="tutor-svg" viewBox="0 0 140 140" xmlns="http://www.w3.org/2000/svg" aria-label="경제 해설가 이코">
             <defs>
-              <linearGradient id="bgAura" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#e0f2fe"/>
-                <stop offset="100%" stop-color="#fce7f3"/>
+              <linearGradient id="owlBg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#eff6ff"/>
+                <stop offset="100%" stop-color="#ecfdf5"/>
               </linearGradient>
-              <linearGradient id="hairGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#60a5fa"/>
-                <stop offset="60%" stop-color="#3b82f6"/>
-                <stop offset="100%" stop-color="#2563eb"/>
-              </linearGradient>
-              <linearGradient id="hairShade" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#2563eb"/>
-                <stop offset="100%" stop-color="#1d4ed8"/>
-              </linearGradient>
-              <linearGradient id="eyeGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#1e3a8a"/>
-                <stop offset="55%" stop-color="#38bdf8"/>
-                <stop offset="100%" stop-color="#a5f3fc"/>
-              </linearGradient>
-              <linearGradient id="blazerGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#1e293b"/>
-                <stop offset="100%" stop-color="#0f172a"/>
+              <linearGradient id="owlBody" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#334155"/>
+                <stop offset="100%" stop-color="#1e293b"/>
               </linearGradient>
             </defs>
+            <circle cx="70" cy="70" r="66" fill="url(#owlBg)" stroke="#dbeafe" stroke-width="2"/>
 
-            <!-- Soft Halo & Sparkles -->
-            <circle cx="90" cy="92" r="82" fill="url(#bgAura)"/>
-            <circle cx="90" cy="34" r="24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4" opacity="0.55"/>
-            <path d="M26 42 L29 48 L35 51 L29 54 L26 60 L23 54 L17 51 L23 48 Z" fill="#f472b6" opacity="0.7"/>
-            <path d="M154 34 L156 39 L161 41 L156 43 L154 48 L152 43 L147 41 L152 39 Z" fill="#38bdf8" opacity="0.8"/>
+            <!-- Ears / Tufts -->
+            <path d="M36 42 L28 22 L50 32 Z" fill="#1e293b"/>
+            <path d="M104 42 L112 22 L90 32 Z" fill="#1e293b"/>
 
-            <!-- Back Hair -->
-            <path d="M40 78 C34 115, 36 148, 44 172 L136 172 C144 148, 146 115, 140 78 C134 38, 118 22, 90 22 C62 22, 46 38, 40 78 Z" fill="url(#hairShade)"/>
+            <!-- Owl Body & Head -->
+            <rect x="30" y="28" width="80" height="92" rx="40" fill="url(#owlBody)"/>
+            <!-- Belly Feather Patch -->
+            <ellipse cx="70" cy="98" rx="26" ry="20" fill="#f8fafc"/>
+            <path d="M58 95 Q62 100 66 95 M74 95 Q78 100 82 95 M66 104 Q70 109 74 104"
+                  fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>
 
-            <!-- Academy Blazer & Shirt -->
-            <path d="M44 178 C46 146, 62 135, 90 135 C118 135, 134 146, 136 178 Z" fill="url(#blazerGrad)"/>
-            <path d="M72 136 L90 162 L108 136 Z" fill="#ffffff"/>
-            <!-- Ribbon Tie -->
-            <path d="M84 148 L96 148 L99 166 L90 161 L81 166 Z" fill="#f43f5e"/>
-            <circle cx="90" cy="148" r="4.5" fill="#fb7185"/>
-            <!-- Gold Badge -->
-            <circle cx="114" cy="154" r="4" fill="#fbbf24" stroke="#fff" stroke-width="1"/>
+            <!-- Little Wings -->
+            <ellipse cx="31" cy="86" rx="9" ry="20" fill="#0f172a" transform="rotate(10 31 86)"/>
+            <ellipse cx="109" cy="86" rx="9" ry="20" fill="#0f172a" transform="rotate(-10 109 86)"/>
 
-            <!-- Neck -->
-            <rect x="82" y="120" width="16" height="20" rx="6" fill="#fde2d2"/>
-            <path d="M82 126 Q90 132 98 126 L98 132 Q90 136 82 132 Z" fill="#f5c6b0"/>
+            <!-- Face Mask -->
+            <circle cx="54" cy="60" r="17" fill="#ffffff"/>
+            <circle cx="86" cy="60" r="17" fill="#ffffff"/>
 
-            <!-- Face Contour -->
-            <path d="M54 78 C54 52, 68 40, 90 40 C112 40, 126 52, 126 78 C126 105, 112 125, 90 127 C68 125, 54 105, 54 78 Z" fill="#fff1e6"/>
-
-            <!-- Soft Blush -->
-            <ellipse cx="67" cy="100" rx="7" ry="3.5" fill="#fda4af" opacity="0.55"/>
-            <ellipse cx="113" cy="100" rx="7" ry="3.5" fill="#fda4af" opacity="0.55"/>
-
-            <!-- EXPRESSION: NORMAL -->
-            <g class="expr expr-normal">
-              <!-- Left Eye -->
-              <ellipse cx="72" cy="88" rx="9.5" ry="11" fill="#ffffff"/>
-              <ellipse cx="73" cy="89" rx="7.2" ry="9" fill="url(#eyeGrad)"/>
-              <circle cx="73" cy="89" r="3.4" fill="#0f172a"/>
-              <circle cx="70" cy="85" r="2.6" fill="#ffffff"/>
-              <circle cx="76" cy="93" r="1.4" fill="#ffffff"/>
-              <path d="M61 82 Q72 74 83 82" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
-              <!-- Right Eye -->
-              <ellipse cx="108" cy="88" rx="9.5" ry="11" fill="#ffffff"/>
-              <ellipse cx="107" cy="89" rx="7.2" ry="9" fill="url(#eyeGrad)"/>
-              <circle cx="107" cy="89" r="3.4" fill="#0f172a"/>
-              <circle cx="104" cy="85" r="2.6" fill="#ffffff"/>
-              <circle cx="110" cy="93" r="1.4" fill="#ffffff"/>
-              <path d="M97 82 Q108 74 119 82" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
-              <!-- Gentle Smile -->
-              <path d="M84 110 Q90 116 96 110" fill="none" stroke="#c2410c" stroke-width="2" stroke-linecap="round"/>
+            <!-- MOOD: GUIDE (Friendly Calm) -->
+            <g class="mood mood-guide">
+              <circle cx="55" cy="60" r="7" fill="#0f172a"/>
+              <circle cx="53" cy="57" r="2.3" fill="#ffffff"/>
+              <circle cx="85" cy="60" r="7" fill="#0f172a"/>
+              <circle cx="83" cy="57" r="2.3" fill="#ffffff"/>
             </g>
 
-            <!-- EXPRESSION: SPARKLE (Happy / SSR / Localization Gain) -->
-            <g class="expr expr-sparkle hidden">
-              <!-- Happy Curved / Starry Eyes -->
-              <ellipse cx="72" cy="88" rx="9.5" ry="11" fill="#ffffff"/>
-              <ellipse cx="73" cy="89" rx="7.2" ry="9" fill="url(#eyeGrad)"/>
-              <path d="M73 83 L74.5 87.5 L79 89 L74.5 90.5 L73 95 L71.5 90.5 L67 89 L71.5 87.5 Z" fill="#fef08a"/>
-              <path d="M61 82 Q72 74 83 82" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
-
-              <ellipse cx="108" cy="88" rx="9.5" ry="11" fill="#ffffff"/>
-              <ellipse cx="107" cy="89" rx="7.2" ry="9" fill="url(#eyeGrad)"/>
-              <path d="M107 83 L108.5 87.5 L113 89 L108.5 90.5 L107 95 L105.5 90.5 L101 89 L105.5 87.5 Z" fill="#fef08a"/>
-              <path d="M97 82 Q108 74 119 82" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
-              <!-- Excited Open Smile -->
-              <path d="M83 108 Q90 118 97 108 Z" fill="#fb7185" stroke="#be123c" stroke-width="1.4"/>
+            <!-- MOOD: INSIGHT (Happy / Lightbulb) -->
+            <g class="mood mood-insight hidden">
+              <path d="M47 61 Q54 53 61 61" fill="none" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round"/>
+              <path d="M79 61 Q86 53 93 61" fill="none" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round"/>
+              <!-- Small Lightbulb Badge -->
+              <circle cx="114" cy="28" r="11" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.8"/>
+              <path d="M114 22 L114 30 M110 26 L118 26" stroke="#d97706" stroke-width="2" stroke-linecap="round"/>
             </g>
 
-            <!-- EXPRESSION: SHOCK (High Import Leakage / FX Inflation Warning) -->
-            <g class="expr expr-shock hidden">
-              <!-- Wide Surprised Eyes -->
-              <ellipse cx="72" cy="88" rx="9.5" ry="11" fill="#ffffff"/>
-              <circle cx="73" cy="89" r="5" fill="#38bdf8"/>
-              <circle cx="73" cy="89" r="2.2" fill="#0f172a"/>
-              <circle cx="71" cy="86" r="1.6" fill="#ffffff"/>
-              <path d="M62 79 Q72 73 82 79" fill="none" stroke="#1e293b" stroke-width="2.6" stroke-linecap="round"/>
-
-              <ellipse cx="108" cy="88" rx="9.5" ry="11" fill="#ffffff"/>
-              <circle cx="107" cy="89" r="5" fill="#38bdf8"/>
-              <circle cx="107" cy="89" r="2.2" fill="#0f172a"/>
-              <circle cx="105" cy="86" r="1.6" fill="#ffffff"/>
-              <path d="M98 79 Q108 73 118 79" fill="none" stroke="#1e293b" stroke-width="2.6" stroke-linecap="round"/>
-              <!-- Sweat drop -->
-              <path d="M126 70 Q131 78 126 82 Q121 78 126 70 Z" fill="#38bdf8" opacity="0.85"/>
-              <!-- Surprised O Mouth -->
-              <ellipse cx="90" cy="112" rx="4.5" ry="5.5" fill="#fb7185" stroke="#be123c" stroke-width="1.4"/>
+            <!-- MOOD: ALERT (Attentive / Caution) -->
+            <g class="mood mood-alert hidden">
+              <circle cx="55" cy="60" r="5.5" fill="#0f172a"/>
+              <circle cx="54" cy="58" r="1.8" fill="#ffffff"/>
+              <circle cx="85" cy="60" r="5.5" fill="#0f172a"/>
+              <circle cx="84" cy="58" r="1.8" fill="#ffffff"/>
+              <!-- Small Caution Badge -->
+              <circle cx="114" cy="28" r="11" fill="#ffedd5" stroke="#ea580c" stroke-width="1.8"/>
+              <path d="M114 22 L114 29" stroke="#ea580c" stroke-width="2.4" stroke-linecap="round"/>
+              <circle cx="114" cy="33" r="1.3" fill="#ea580c"/>
             </g>
 
-            <!-- Cute Nose Dot -->
-            <circle cx="90" cy="99" r="1" fill="#d97757" opacity="0.7"/>
+            <!-- Round Glasses -->
+            <circle cx="54" cy="60" r="14.5" fill="none" stroke="#2563eb" stroke-width="2.4"/>
+            <circle cx="86" cy="60" r="14.5" fill="none" stroke="#2563eb" stroke-width="2.4"/>
+            <line x1="68.5" y1="60" x2="71.5" y2="60" stroke="#2563eb" stroke-width="2.4"/>
 
-            <!-- Front Bangs & Side Locks -->
-            <path d="M44 82 C46 42, 65 24, 90 24 C115 24, 134 42, 136 82 C131 64, 124 54, 118 50 L114 78 C110 66, 106 58, 102 52 L96 80 C92 66, 88 58, 84 52 L77 79 C73 66, 68 58, 63 52 L57 78 C52 68, 48 64, 44 82 Z" fill="url(#hairGrad)"/>
-            <!-- Hair Gloss Highlight -->
-            <path d="M64 46 Q76 41 88 45 Q99 41 114 47" fill="none" stroke="#bfdbfe" stroke-width="3.5" stroke-linecap="round" opacity="0.75"/>
-            <!-- Side Hair Strands -->
-            <path d="M45 76 C42 104, 46 124, 54 138 C52 118, 53 96, 56 76 Z" fill="url(#hairGrad)"/>
-            <path d="M135 76 C138 104, 134 124, 126 138 C128 118, 127 96, 124 76 Z" fill="url(#hairGrad)"/>
-
-            <!-- Hairpin Ribbon -->
-            <path d="M114 48 L128 42 L125 56 Z" fill="#f472b6"/>
-            <path d="M114 48 L104 38 L102 51 Z" fill="#ec4899"/>
-            <circle cx="114" cy="48" r="3.5" fill="#fef08a"/>
+            <!-- Beak -->
+            <path d="M64 69 L76 69 L70 78 Z" fill="#f59e0b"/>
+            <!-- Neat Tie -->
+            <path d="M66 84 L74 84 L72 95 L70 98 L68 95 Z" fill="#2563eb"/>
           </svg>
         </div>
-
-        <label class="char-upload-pill" title="원하는 캐릭터 이미지(PNG/JPG)로 교체">
-          캐릭터 변경
-          <input type="file" id="char-file-input" accept="image/*" hidden />
-        </label>
+        <div class="tutor-badge">해설가 이코</div>
       </div>
 
-      <div class="mascot-dialogue">
-        <div class="dialogue-top">
-          <div class="char-name-group">
-            <span class="char-role">경제분석부 서기</span>
-            <strong class="char-name">에코 (Echo)</strong>
-          </div>
-          <div class="gacha-actions">
-            <button id="btn-gacha-pull" class="btn btn-gacha hidden" title="현재 분류에서 랜덤 산업 1개를 픽업합니다">
-              ★ 산업 픽업 1회 뽑기
-            </button>
-          </div>
+      <div class="tutor-body">
+        <div class="tutor-head">
+          <span id="tutor-topic" class="tutor-topic">시작 안내</span>
+          <span class="tutor-sub">숫자 뒤에 숨은 경제 원리를 쉽게 풀어드립니다</span>
         </div>
-        <div id="mascot-speech" class="speech-bubble">
-          안녕하세요, 분석가님! 상단에서 <strong>대분류 · 중분류 · 소분류 · 기본부문</strong> 중 하나를 골라 <strong>[자료 불러오기]</strong>를 눌러주세요. 2023년 한국 경제의 숨은 연결고리를 같이 찾아봐요!
+        <div id="tutor-speech" class="tutor-speech">
+          안녕하세요! 산업연관표는 <strong>“한 산업에 돈이 들어오면, 그 돈이 다른 산업들로 어떻게 퍼져나가는지”</strong>를 보여주는 한국 경제의 연결 지도예요.
+          위에서 <strong>대분류(33개)</strong>부터 <strong>기본부문(380개)</strong>까지 원하는 단계를 골라 <strong>[불러오기]</strong>를 눌러 시작해 보세요.
+        </div>
+
+        <!-- Quick Concept Q&A Chips -->
+        <div class="concept-bar" role="group" aria-label="용어 쉽게 물어보기">
+          <span class="concept-label">쉽게 물어보기:</span>
+          <button class="concept-chip" data-concept="prod">생산유발계수가 뭐예요?</button>
+          <button class="concept-chip" data-concept="identity">왜 부가가치+수입 = 1.0이죠?</button>
+          <button class="concept-chip" data-concept="sub">국산화하면 왜 생산이 더 늘죠?</button>
+          <button class="concept-chip" data-concept="price">환율 오르면 물가가 왜 다 오르나요?</button>
+          <button class="concept-chip" data-concept="linkage">영향력 vs 감응도 차이</button>
         </div>
       </div>
     </section>
 
-    <!-- Gacha Pull Reveal Toast Banner -->
-    <div id="gacha-reveal" class="gacha-reveal hidden">
-      <span id="gacha-rarity" class="rarity-badge rarity-SSR">SSR</span>
-      <span id="gacha-text">픽업 완료!</span>
-    </div>
-
     <!-- Empty State -->
     <section id="empty-state" class="card empty-card">
-      <div class="empty-title">한국은행 2023년 산업연관표 · 공급망 & 수입유발 실험실</div>
+      <div class="empty-title">한국은행 2023년 산업연관표(연장표 · 생산자가격)</div>
       <p class="empty-desc">
-        <strong>수입 누출 게이지 · 소부장 국산화 실험실 · 환율/수입물가 파급(가격모형) · 산업 픽업 가챠</strong>까지,
-        어려운 산업연관분석을 게임처럼 직관적으로 체험해 보세요.
+        <strong>수입 누출 진단 · 소부장 국산화(수입대체) 실험 · 환율/수입물가 파급(가격모형)</strong>을
+        별도 설치 없이 브라우저에서 바로 실행하고, 해설가 이코의 쉬운 설명으로 결과를 이해할 수 있습니다.
       </p>
-      <button id="btn-quick-start" class="btn btn-primary btn-lg" disabled>★ 통합대분류로 바로 시작하기</button>
+      <button id="btn-quick-start" class="btn btn-primary btn-lg" disabled>통합대분류(33개 산업) 바로 시작하기</button>
     </section>
 
     <!-- Main Workspace -->
     <div id="workspace" class="hidden">
       <div class="nav-row">
         <nav class="main-tabs" role="tablist">
-          <button class="tab-btn active" data-tab="tab-focus">1. 산업·수입유발</button>
-          <button class="tab-btn" data-tab="tab-sub">2. 국산화 실험실</button>
-          <button class="tab-btn" data-tab="tab-price">3. 환율·물가 파급</button>
-          <button class="tab-btn" data-tab="tab-explore">4. 시트(12)·티어표</button>
+          <button class="tab-btn active" data-tab="tab-focus">1. 산업·수입유발 분석</button>
+          <button class="tab-btn" data-tab="tab-sub">2. 소부장 국산화 실험실</button>
+          <button class="tab-btn" data-tab="tab-price">3. 환율·수입물가 파급</button>
+          <button class="tab-btn" data-tab="tab-explore">4. 원본시트(12)·연쇄효과</button>
         </nav>
         <div id="dataset-summary" class="dataset-summary"></div>
       </div>
@@ -234,10 +167,7 @@
                      placeholder="산업명 또는 코드 검색 (예: 반도체, 자동차, 음식료, 석탄, 건설)..." autocomplete="off" />
               <div id="industry-dropdown" class="combo-dropdown hidden"></div>
             </div>
-            <div class="selected-wrap">
-              <span id="selected-rarity" class="rarity-badge rarity-SSR hidden">SSR</span>
-              <div id="selected-industry-tag" class="selected-tag">선택된 산업 없음</div>
-            </div>
+            <div id="selected-industry-tag" class="selected-tag">선택된 산업 없음</div>
           </div>
 
           <div id="kpi-strip" class="kpi-strip hidden"></div>
@@ -245,7 +175,7 @@
           <!-- 1-Won Domestic Retention vs Import Leakage Gauge -->
           <div id="leak-meter" class="leak-meter hidden">
             <div class="leak-head">
-              <strong>최종수요 1원(1조원) 투입 시 국내 잔존 vs 해외 수입 누출</strong>
+              <strong>최종수요 1원(1조원) 투입 시 국내 잔존 vs 해외 수입 누출 구조</strong>
               <span id="leak-summary-text" class="micro-note"></span>
             </div>
             <div class="leak-bar">
@@ -449,11 +379,11 @@
         </div>
       </section>
 
-      <!-- TAB 4: Original 12 Sheets & Tier List (Linkage) -->
+      <!-- TAB 4: Original 12 Sheets & Linkage -->
       <section id="tab-explore" class="tab-panel">
         <div class="subtab-bar">
           <button class="subtab-btn active" data-ex="ex-sheet">원본 12개 시트 검색</button>
-          <button class="subtab-btn" data-ex="ex-linkage">산업 연쇄효과 티어표 (SSR~N)</button>
+          <button class="subtab-btn" data-ex="ex-linkage">전·후방 연쇄효과 & 수입유발 랭킹</button>
         </div>
 
         <div id="ex-sheet" class="ex-panel active card">
@@ -474,10 +404,10 @@
             <input type="text" id="linkage-search" class="compact-input" placeholder="산업명/코드 검색..." />
             <div class="seg-group" id="quad-filter-seg">
               <button class="seg-btn active" data-q="ALL">전체</button>
-              <button class="seg-btn" data-q="Q1">SSR 핵심</button>
-              <button class="seg-btn" data-q="Q2">SR 후방</button>
-              <button class="seg-btn" data-q="Q3">R 전방</button>
-              <button class="seg-btn" data-q="Q4">N 독립</button>
+              <button class="seg-btn" data-q="Q1">Q1 핵심</button>
+              <button class="seg-btn" data-q="Q2">Q2 후방</button>
+              <button class="seg-btn" data-q="Q3">Q3 전방</button>
+              <button class="seg-btn" data-q="Q4">Q4 독립</button>
             </div>
             <select id="linkage-sort" class="compact-select">
               <option value="imp_mult">수입유발계수 높은 순</option>
@@ -491,7 +421,7 @@
           <div class="linkage-grid">
             <div class="chart-pane">
               <div class="micro-note" style="margin-bottom: 0.35rem;">
-                4사분면 산점도 (SSR 핵심 · SR 후방 · R 전방 · N 독립 / 기준선 1.0)
+                4사분면 산점도 (X: 영향력계수 · Y: 감응도계수 · 기준선 1.0)
               </div>
               <div id="linkage-chart-wrap" class="svg-wrap"></div>
             </div>
