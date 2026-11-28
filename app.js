@@ -1,4 +1,4 @@
-/* app.js - v3: Import Inducement, Import Substitution Lab & FX/Price Shock Model */
+/* app.js - v4: Anime Gacha UI + Mascot Echo + Import Leakage / Localization / FX Price Model */
 
 const state = {
   worker: null,
@@ -42,6 +42,47 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+function getTier(power, sens) {
+  if (power >= 1.0 && sens >= 1.0) return { tier: 'SSR', quad: 'Q1', desc: '핵심 기간산업' };
+  if (power >= 1.0 && sens < 1.0) return { tier: 'SR', quad: 'Q2', desc: '후방연쇄 강함' };
+  if (power < 1.0 && sens >= 1.0) return { tier: 'R', quad: 'Q3', desc: '전방연쇄 강함' };
+  return { tier: 'N', quad: 'Q4', desc: '독립형 산업' };
+}
+
+/* Mascot Expression & Speech Controller */
+function setMascot(expr, htmlText) {
+  document.querySelectorAll('#mascot-svg .expr').forEach((g) => g.classList.add('hidden'));
+  const target = document.querySelector(`#mascot-svg .expr-${expr}`) || document.querySelector('#mascot-svg .expr-normal');
+  if (target) target.classList.remove('hidden');
+  if (htmlText) $('mascot-speech').innerHTML = htmlText;
+}
+
+function initCustomCharacter() {
+  try {
+    const saved = localStorage.getItem('io_custom_char_img');
+    if (saved) applyCustomChar(saved);
+  } catch (_) {}
+
+  $('char-file-input').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      applyCustomChar(reader.result);
+      try { localStorage.setItem('io_custom_char_img', reader.result); } catch (_) {}
+      setMascot('sparkle', '짜잔~! 새로운 파트너 캐릭터로 교체되었어요! 오늘도 즐겁게 경제 분석해 봐요!');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function applyCustomChar(dataUrl) {
+  const img = $('custom-char-img');
+  img.src = dataUrl;
+  img.classList.remove('hidden');
+  $('mascot-svg').classList.add('hidden');
+}
+
 function callWorker(action, payload = {}) {
   return new Promise((resolve, reject) => {
     const id = ++state.reqId;
@@ -80,11 +121,13 @@ async function loadSelectedExcel() {
   const btn = state.selectedDatasetBtn || document.querySelector('#dataset-seg .seg-btn.active');
   $('btn-load-excel').disabled = true;
   $('btn-quick-start').disabled = true;
+  setMascot('normal', `<strong>${escHtml(btn.dataset.label)}</strong> 투입산출표를 열심히 정리하고 있어요. 잠시만 기다려 주세요!`);
   try {
     const info = await callWorker('load_url', { url: btn.dataset.url, label: btn.dataset.label });
     onDatasetLoaded(info);
   } catch (err) {
     setStatus('로딩 오류', 'error');
+    setMascot('shock', '앗, 엑셀 파일을 불러오다가 오류가 났어요! 파일 경로를 확인해 주세요.');
     alert('엑셀 로딩 실패:\n' + err.message);
   } finally {
     $('btn-load-excel').disabled = false;
@@ -119,6 +162,7 @@ function onDatasetLoaded(info) {
 
   $('empty-state').classList.add('hidden');
   $('workspace').classList.remove('hidden');
+  $('btn-gacha-pull').classList.remove('hidden');
   $('dataset-summary').textContent = `${info.label} · ${info.year} ${info.price_basis} · ${info.sector_count}개 산업`;
   setStatus(`${info.label} 완료`, 'ready');
 
@@ -134,14 +178,26 @@ function onDatasetLoaded(info) {
   $('shock-result').classList.add('hidden');
   $('sub-result').classList.add('hidden');
   $('price-result').classList.add('hidden');
+  $('gacha-reveal').classList.add('hidden');
   $('industry-search').value = '';
 
   if (state.sectors.length > 0) {
-    // Default to a representative sector if available (e.g. C09 or index 0)
     const def = state.sectors.find((s) => s.code === 'C09' || s.name.includes('반도체')) || state.sectors[0];
-    selectIndustry(def.code);
+    selectIndustry(def.code, false);
   }
   loadSheetPreview();
+}
+
+/* Random Industry Pickup Gacha! */
+async function pullRandomIndustry() {
+  if (!state.sectors.length) return;
+  const pick = state.sectors[Math.floor(Math.random() * state.sectors.length)];
+  // Switch to tab 1 to show the pulled industry immediately
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+  document.querySelector('.tab-btn[data-tab="tab-focus"]').classList.add('active');
+  $('tab-focus').classList.add('active');
+  await selectIndustry(pick.code, true);
 }
 
 /* Instant Autocomplete Industry Selector */
@@ -153,7 +209,7 @@ function renderIndustryDropdown(query = '') {
 
   const dd = $('industry-dropdown');
   if (list.length === 0) {
-    dd.innerHTML = '<div class="combo-item" style="color:#6b7280;">일치하는 산업이 없습니다</div>';
+    dd.innerHTML = '<div class="combo-item" style="color:#64748b;">일치하는 산업이 없습니다</div>';
   } else {
     dd.innerHTML = list
       .map(
@@ -167,7 +223,7 @@ function renderIndustryDropdown(query = '') {
     dd.querySelectorAll('.combo-item[data-code]').forEach((el) => {
       el.addEventListener('mousedown', (e) => {
         e.preventDefault();
-        selectIndustry(el.dataset.code);
+        selectIndustry(el.dataset.code, false);
         dd.classList.add('hidden');
       });
     });
@@ -175,7 +231,7 @@ function renderIndustryDropdown(query = '') {
   dd.classList.remove('hidden');
 }
 
-async function selectIndustry(code) {
+async function selectIndustry(code, fromGacha = false) {
   const sec = state.sectors.find((s) => s.code === code);
   if (!sec) return;
   state.currentCode = code;
@@ -185,13 +241,13 @@ async function selectIndustry(code) {
   $('industry-search').value = '';
 
   try {
-    setStatus('산업 분석 중...', 'loading');
+    setStatus('분석 중...', 'loading');
     const [profile, fd] = await Promise.all([
       callWorker('sector_profile', { sectorCode: code }),
       callWorker('final_demand', { sectorCode: code }),
     ]);
     state.fdData = fd;
-    renderProfile(profile);
+    renderProfile(profile, fromGacha);
     renderFinalDemand(fd);
     await runShockSim();
     setStatus(`${state.dataset.label} 준비`, 'ready');
@@ -201,17 +257,49 @@ async function selectIndustry(code) {
   }
 }
 
-function renderProfile(res) {
+function renderProfile(res, fromGacha = false) {
   const k = res.kpi;
+  const t = getTier(k.power_dispersion, k.sensitivity_dispersion);
+
+  const rBadge = $('selected-rarity');
+  rBadge.textContent = t.tier;
+  rBadge.className = `rarity-badge rarity-${t.tier}`;
+
+  if (fromGacha) {
+    const rev = $('gacha-reveal');
+    $('gacha-rarity').textContent = t.tier;
+    $('gacha-rarity').className = `rarity-badge rarity-${t.tier}`;
+    $('gacha-text').innerHTML = `픽업 완료! <strong>[${escHtml(res.sector.code)}] ${escHtml(res.sector.name)}</strong> (${t.desc} · 생산유발 ${fmtNum(k.prod_multiplier, 2)} · 수입누출 ${k.imp_leak_pct}%)`;
+    rev.classList.remove('hidden');
+  }
+
+  // Dynamic Mascot Commentary
+  if (k.imp_leak_pct >= 35) {
+    setMascot(
+      'shock',
+      `어머! <strong>${escHtml(res.sector.name)}</strong>(${t.tier})은 최종수요의 <strong>${k.imp_leak_pct}%</strong>가 해외 수입으로 빠져나가요! <strong>[2. 국산화 실험실]</strong>에서 수입 원재료를 국산화해 볼까요?`
+    );
+  } else if (t.tier === 'SSR') {
+    setMascot(
+      'sparkle',
+      `축하해요, <strong>SSR 핵심 기간산업</strong>인 <strong>${escHtml(res.sector.name)}</strong>이네요! 생산유발계수가 <strong>${fmtNum(k.prod_multiplier, 3)}</strong>, 국내 부가가치 잔존율이 <strong>${k.dom_retain_pct}%</strong>예요!`
+    );
+  } else {
+    setMascot(
+      'normal',
+      `<strong>${escHtml(res.sector.name)}</strong>(${t.tier} · ${t.desc}) 분석 완료! 1조원 수요 시 국내에 <strong>${k.dom_retain_pct}%</strong>가 남고, 해외 수입으로 <strong>${k.imp_leak_pct}%</strong>가 흘러가요.`
+    );
+  }
+
   $('kpi-strip').innerHTML = `
     <div class="kpi-box">
       <div class="kpi-k">총산출 (부가가치율)</div>
-      <div class="kpi-v">${fmtNum(k.total_output, 0)} <small style="font-weight:500">(${k.va_rate_pct}%)</small></div>
+      <div class="kpi-v">${fmtNum(k.total_output, 0)} <small style="font-weight:600">(${k.va_rate_pct}%)</small></div>
       <div class="kpi-u">백만원 · 수입의존도 ${k.imp_dep_rate_pct}%</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">생산유발계수</div>
-      <div class="kpi-v">${fmtNum(k.prod_multiplier, 4)}</div>
+      <div class="kpi-v" style="color:#0284c7;">${fmtNum(k.prod_multiplier, 4)}</div>
       <div class="kpi-u">원/원 (최종수요 1원당)</div>
     </div>
     <div class="kpi-box">
@@ -220,22 +308,20 @@ function renderProfile(res) {
       <div class="kpi-u">원/원 (국내잔존 + 수입누출 = 1.0)</div>
     </div>
     <div class="kpi-box">
-      <div class="kpi-k">영향력 / 감응도계수</div>
+      <div class="kpi-k">영향력 / 감응도계수 (${t.tier})</div>
       <div class="kpi-v">${fmtNum(k.power_dispersion, 4)} / ${fmtNum(k.sensitivity_dispersion, 4)}</div>
-      <div class="kpi-u">지수 (전산업 평균 = 1.0)</div>
+      <div class="kpi-u">지수 (평균 1.0 · ${t.desc})</div>
     </div>
   `;
   $('kpi-strip').classList.remove('hidden');
 
-  // Import Leakage Gauge
   $('leak-dom-bar').style.width = `${Math.max(0, Math.min(100, k.dom_retain_pct))}%`;
   $('leak-imp-bar').style.width = `${Math.max(0, Math.min(100, k.imp_leak_pct))}%`;
   $('leak-summary-text').innerHTML =
-    `<span style="color:#1d4ed8;font-weight:700;">국내 부가가치 잔존 ${k.dom_retain_pct}%</span> · ` +
-    `<span style="color:#ea580c;font-weight:700;">해외 수입 누출 ${k.imp_leak_pct}%</span>`;
+    `<span style="color:#0284c7;font-weight:800;">국내 부가가치 잔존 ${k.dom_retain_pct}%</span> · ` +
+    `<span style="color:#ea580c;font-weight:800;">해외 수입 누출 ${k.imp_leak_pct}%</span>`;
   $('leak-meter').classList.remove('hidden');
 
-  // Render induced import items Top 10
   renderMiniBars(
     $('top-induced-imports'),
     res.top_induced_imports.map((x) => ({ code: x.code, name: x.name, value: x.per_1trillion, share_pct: x.share_pct })),
@@ -268,7 +354,7 @@ function renderMiniBars(el, items, colorCls = '') {
     .join('');
 }
 
-/* TAB 1-SUB 1: Shock Simulator */
+/* Shock Simulator */
 function renderShockQueue() {
   const qEl = $('shock-queue');
   if (state.shocks.length === 0) {
@@ -277,7 +363,7 @@ function renderShockQueue() {
   }
   qEl.classList.remove('hidden');
   qEl.innerHTML =
-    `<span class="micro-note" style="font-weight:700;">복수 시나리오:</span>` +
+    `<span class="micro-note" style="font-weight:800;">복수 시나리오:</span>` +
     state.shocks
       .map(
         (s, i) => `
@@ -341,7 +427,7 @@ function renderShockResult(res) {
     </div>
     <div class="kpi-box">
       <div class="kpi-k">총 생산유발 (ΔX)</div>
-      <div class="kpi-v" style="color:#1d4ed8;">${fmtNum(s.total_prod, 0)}</div>
+      <div class="kpi-v" style="color:#0284c7;">${fmtNum(s.total_prod, 0)}</div>
       <div class="kpi-u">백만원 · 승수 ${fmtNum(s.prod_multiplier, 4)}</div>
     </div>
     <div class="kpi-box">
@@ -451,19 +537,23 @@ function downloadCsv(rows, filename) {
   URL.revokeObjectURL(a.href);
 }
 
-/* TAB 2: Import Substitution (국산화) Lab */
+/* TAB 2: Import Substitution Lab */
 async function runImportSub() {
   if (!state.currentCode) return;
   const rate = Number($('sub-rate-slider').value);
   try {
-    setStatus('국산화 역행렬 재계산 중...', 'loading');
+    setStatus('국산화 계산 중...', 'loading');
     const res = await callWorker('import_sub', {
       sectorCode: state.currentCode,
       subRatePct: rate,
       demandAmount: 1000000.0,
     });
     renderImportSub(res);
-    setStatus(`${state.dataset.label} 국산화 분석 완료`, 'ready');
+    setMascot(
+      'sparkle',
+      `대성공이에요! <strong>${escHtml(res.sector.name)}</strong> 수입 원재료를 <strong>${res.sub_rate_pct}% 국산화</strong>하면, 1조원 수요당 국내 부가가치가 <strong>+${fmtNum(res.diff.va_gain, 0)} 백만원</strong> 늘고 해외 수입이 그만큼 줄어들어요!`
+    );
+    setStatus(`${state.dataset.label} 완료`, 'ready');
   } catch (err) {
     setStatus('계산 오류', 'error');
     alert(err.message);
@@ -475,13 +565,13 @@ function renderImportSub(res) {
   $('sub-kpis').innerHTML = `
     <div class="kpi-box">
       <div class="kpi-k">생산유발계수 변화</div>
-      <div class="kpi-v">${fmtNum(b.prod_mult, 4)} → <span style="color:#1d4ed8;">${fmtNum(a.prod_mult, 4)}</span></div>
+      <div class="kpi-v">${fmtNum(b.prod_mult, 4)} → <span style="color:#0284c7;">${fmtNum(a.prod_mult, 4)}</span></div>
       <div class="kpi-u">+${fmtNum(d.prod_mult, 4)} (1조원당 +${fmtNum(d.prod_gain, 0)} 백만원)</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">부가가치유발계수 변화</div>
       <div class="kpi-v">${fmtNum(b.va_mult, 4)} → <span style="color:#15803d;">${fmtNum(a.va_mult, 4)}</span></div>
-      <div class="kpi-u">국내 부가가치 +${fmtNum(d.va_gain, 0)} 백만원 추가 창출</div>
+      <div class="kpi-u">국내 부가가치 +${fmtNum(d.va_gain, 0)} 백만원 추가</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">수입유발계수 감소</div>
@@ -489,7 +579,7 @@ function renderImportSub(res) {
       <div class="kpi-u">해외 수입 누출 ${fmtNum(d.imp_mult, 4)} 축소</div>
     </div>
     <div class="kpi-box">
-      <div class="kpi-k">수입 절감 효과 (1조원 기준)</div>
+      <div class="kpi-k">수입 절감액 (1조원 기준)</div>
       <div class="kpi-v" style="color:#15803d;">-${fmtNum(d.imp_saving, 0)}</div>
       <div class="kpi-u">백만원 (무역수지 개선 효과)</div>
     </div>
@@ -508,7 +598,7 @@ function renderImportSub(res) {
   $('sub-result').classList.remove('hidden');
 }
 
-/* TAB 3: FX & Import Price Shock (Dual Price Model) */
+/* TAB 3: FX & Price Shock */
 async function runPriceShock() {
   if (!state.dataset) return;
   const pct = Number($('price-shock-pct').value);
@@ -518,15 +608,23 @@ async function runPriceShock() {
   }
   const targetCode = state.priceMode === 'single_item' ? $('price-item-select').value : '';
   try {
-    setStatus('가격모형 물가 파급 계산 중...', 'loading');
-    const res = await callWorker('price_shock', {
-      mode: state.priceMode,
-      shockPct: pct,
-      targetCode,
-    });
+    setStatus('가격모형 계산 중...', 'loading');
+    const res = await callWorker('price_shock', { mode: state.priceMode, shockPct: pct, targetCode });
     state.lastPriceResult = res;
     renderPriceResult(res);
-    setStatus(`${state.dataset.label} 물가 파급 완료`, 'ready');
+    const mx = res.summary.max_sector;
+    if (pct > 0) {
+      setMascot(
+        'shock',
+        `비상이에요! <strong>${escHtml(res.scenario_label)}</strong> 시 전 산업 평균 물가가 <strong>+${fmtNum(res.summary.mean_pct, 2)}%</strong> 오르고, 특히 <strong>${escHtml(mx ? mx.name : '-')}</strong>은 <strong>+${fmtNum(mx ? mx.total_pct : 0, 2)}%</strong>나 뛰어요!`
+      );
+    } else {
+      setMascot(
+        'sparkle',
+        `다행이에요! <strong>${escHtml(res.scenario_label)}</strong> 덕분에 전 산업 평균 물가가 <strong>${fmtNum(res.summary.mean_pct, 2)}%</strong> 내려가며 원가 부담이 줄어들어요!`
+      );
+    }
+    setStatus(`${state.dataset.label} 완료`, 'ready');
   } catch (err) {
     setStatus('계산 오류', 'error');
     alert(err.message);
@@ -542,7 +640,7 @@ function renderPriceResult(res) {
     <div class="kpi-box">
       <div class="kpi-k">전 산업 평균 물가 변동</div>
       <div class="kpi-v" style="color:#ea580c;">${s.mean_pct >= 0 ? '+' : ''}${fmtNum(s.mean_pct, 2)}%</div>
-      <div class="kpi-u">단순 평균 생산자물가 상승 압력</div>
+      <div class="kpi-u">생산자물가 변동 압력</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">최고 민감 산업</div>
@@ -556,12 +654,12 @@ function renderPriceResult(res) {
     </div>
     <div class="kpi-box">
       <div class="kpi-k">분석 시나리오</div>
-      <div class="kpi-v" style="font-size:0.88rem;">${escHtml(res.scenario_label)}</div>
+      <div class="kpi-v" style="font-size:0.86rem;">${escHtml(res.scenario_label)}</div>
       <div class="kpi-u">Leontief 가격모형 (직접+간접)</div>
     </div>
   `;
 
-  $('price-scenario-note').textContent = `물가 영향 상위 20개 산업 · 총 상승률(%) = 직접 원가 상승(%) + 간접 파급 상승(%)`;
+  $('price-scenario-note').textContent = `물가 영향 상위 20개 산업 · 총 변동률(%) = 직접 원가(%) + 간접 파급(%)`;
 
   const top = res.top_items || [];
   const maxAbs = Math.max(...top.map((x) => Math.abs(x.total_pct)), 0.1);
@@ -569,7 +667,7 @@ function renderPriceResult(res) {
     <thead>
       <tr>
         <th>순위</th><th>코드</th><th>산업명</th>
-        <th>총 물가변동 (%)</th><th>직접 원가 (%)</th><th>간접 파급 (%)</th><th>수입유발계수</th><th>상대 강도</th>
+        <th>총 물가변동 (%)</th><th>직접 원가 (%)</th><th>간접 파급 (%)</th><th>수입유발계수</th><th>강도</th>
       </tr>
     </thead><tbody>`;
 
@@ -602,7 +700,7 @@ function exportPriceCsv() {
   downloadCsv(rows, 'io-2023-price-shock.csv');
 }
 
-/* Final Demand Subtab */
+/* Final Demand */
 function renderFinalDemand(d) {
   if (!d) return;
   if (d.sector_detail) {
@@ -640,7 +738,7 @@ function renderFinalDemand(d) {
   $('fd-total-table').innerHTML = th;
 }
 
-/* TAB 4: Sheets & Linkage */
+/* TAB 4: Sheets & Tier List */
 async function loadSheetPreview() {
   if (!state.dataset) return;
   const sheetName = $('sheet-select').value;
@@ -677,7 +775,7 @@ async function loadSheetPreview() {
 async function ensureLinkageLoaded() {
   if (state.linkageData || !state.dataset) return;
   try {
-    setStatus('연쇄효과 계산 중...', 'loading');
+    setStatus('티어표 계산 중...', 'loading');
     state.linkageData = await callWorker('linkage');
     renderLinkageScatter(state.linkageData.items);
     renderLinkageTable();
@@ -697,23 +795,24 @@ function renderLinkageScatter(items) {
   const sx = (x) => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
   const sy = (y) => H - padB - ((y - minY) / (maxY - minY)) * (H - padT - padB);
   const x1 = sx(1.0), y1 = sy(1.0);
-  const colors = { Q1: '#2563eb', Q2: '#16a34a', Q3: '#d97706', Q4: '#64748b' };
+  const colors = { Q1: '#ec4899', Q2: '#a855f7', Q3: '#0ea5e9', Q4: '#94a3b8' };
 
   let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">`;
-  svg += `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="#fafcff" stroke="#e2e8f0"/>`;
+  svg += `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="#f8fbff" stroke="#bae6fd"/>`;
   svg += `<line x1="${x1}" y1="${padT}" x2="${x1}" y2="${H - padB}" stroke="#94a3b8" stroke-dasharray="4,3"/>`;
   svg += `<line x1="${padL}" y1="${y1}" x2="${W - padR}" y2="${y1}" stroke="#94a3b8" stroke-dasharray="4,3"/>`;
-  svg += `<text x="${W - padR - 4}" y="${padT + 13}" text-anchor="end" font-size="10" fill="#2563eb" font-weight="700">Q1 핵심</text>`;
-  svg += `<text x="${W - padR - 4}" y="${H - padB - 5}" text-anchor="end" font-size="10" fill="#16a34a" font-weight="700">Q2 후방</text>`;
-  svg += `<text x="${padL + 4}" y="${padT + 13}" text-anchor="start" font-size="10" fill="#d97706" font-weight="700">Q3 전방</text>`;
-  svg += `<text x="${padL + 4}" y="${H - padB - 5}" text-anchor="start" font-size="10" fill="#64748b" font-weight="700">Q4 독립</text>`;
+  svg += `<text x="${W - padR - 4}" y="${padT + 13}" text-anchor="end" font-size="10" fill="#ec4899" font-weight="800">SSR 핵심</text>`;
+  svg += `<text x="${W - padR - 4}" y="${H - padB - 5}" text-anchor="end" font-size="10" fill="#a855f7" font-weight="800">SR 후방</text>`;
+  svg += `<text x="${padL + 4}" y="${padT + 13}" text-anchor="start" font-size="10" fill="#0ea5e9" font-weight="800">R 전방</text>`;
+  svg += `<text x="${padL + 4}" y="${H - padB - 5}" text-anchor="start" font-size="10" fill="#64748b" font-weight="800">N 독립</text>`;
   svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#475569">영향력계수 (평균=1.0)</text>`;
   svg += `<text x="12" y="${(padT + H - padB) / 2}" text-anchor="middle" font-size="10.5" fill="#475569" transform="rotate(-90 12 ${(padT + H - padB) / 2})">감응도계수</text>`;
 
-  const r = items.length > 120 ? 2.8 : 4.2;
+  const r = items.length > 120 ? 3.0 : 4.4;
   for (const it of items) {
-    const tip = `[${it.code}] ${it.name} | 영향력 ${it.power}, 감응도 ${it.sensitivity}, 수입유발 ${it.imp_mult}`;
-    svg += `<circle cx="${sx(it.power).toFixed(1)}" cy="${sy(it.sensitivity).toFixed(1)}" r="${r}" fill="${colors[it.quadrant]}" fill-opacity="0.78" stroke="#fff" stroke-width="0.6"><title>${escHtml(tip)}</title></circle>`;
+    const t = getTier(it.power, it.sensitivity);
+    const tip = `[${t.tier}] ${it.code} ${it.name} | 영향력 ${it.power}, 감응도 ${it.sensitivity}, 수입유발 ${it.imp_mult}`;
+    svg += `<circle cx="${sx(it.power).toFixed(1)}" cy="${sy(it.sensitivity).toFixed(1)}" r="${r}" fill="${colors[it.quadrant]}" fill-opacity="0.82" stroke="#fff" stroke-width="0.7"><title>${escHtml(tip)}</title></circle>`;
   }
   svg += '</svg>';
   $('linkage-chart-wrap').innerHTML = svg;
@@ -734,18 +833,19 @@ function renderLinkageTable() {
   let html = `
     <thead>
       <tr>
-        <th>순위</th><th>코드</th><th>산업명</th><th>유형</th>
+        <th>순위</th><th>티어</th><th>코드</th><th>산업명</th>
         <th>수입유발</th><th>영향력</th><th>감응도</th><th>생산유발</th><th>부가가치</th>
       </tr>
     </thead><tbody>`;
 
   items.slice(0, 120).forEach((it, idx) => {
+    const t = getTier(it.power, it.sensitivity);
     html += `
       <tr>
         <td class="num">${idx + 1}</td>
+        <td style="text-align:center;"><span class="rarity-badge rarity-${t.tier}">${t.tier}</span></td>
         <td class="code-cell">${escHtml(it.code)}</td>
         <td>${escHtml(it.name)}</td>
-        <td><span class="qtag q-${it.quadrant}">${it.quadrant}</span></td>
         <td class="num"><strong style="color:#ea580c;">${fmtNum(it.imp_mult, 4)}</strong></td>
         <td class="num">${fmtNum(it.power, 4)}</td>
         <td class="num">${fmtNum(it.sensitivity, 4)}</td>
@@ -760,6 +860,7 @@ function renderLinkageTable() {
 /* Bindings */
 document.addEventListener('DOMContentLoaded', () => {
   initWorker();
+  initCustomCharacter();
 
   document.querySelectorAll('#dataset-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -772,6 +873,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-load-excel').addEventListener('click', loadSelectedExcel);
   $('btn-quick-start').addEventListener('click', loadSelectedExcel);
   $('local-file-input').addEventListener('change', (e) => loadLocalExcel(e.target.files[0]));
+  $('btn-gacha-pull').addEventListener('click', pullRandomIndustry);
 
   // Main Tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -816,7 +918,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.key === 'Enter') {
       const first = $('industry-dropdown').querySelector('.combo-item[data-code]');
       if (first) {
-        selectIndustry(first.dataset.code);
+        selectIndustry(first.dataset.code, false);
         $('industry-dropdown').classList.add('hidden');
         sInput.blur();
       }
