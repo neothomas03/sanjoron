@@ -106,6 +106,14 @@ async function handleMessage(event) {
       return;
     }
 
+    if (action === 'policy_comp') {
+      const fn = py.globals.get('get_policy_comparison');
+      let res;
+      try { res = fn(payload.budget || 1000000.0, payload.basis || 'total'); } finally { fn.destroy(); }
+      self.postMessage({ id, ok: true, data: JSON.parse(res) });
+      return;
+    }
+
     if (action === 'final_demand') {
       const fn = py.globals.get('get_final_demand_analysis');
       let res;

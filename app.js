@@ -14,6 +14,8 @@ const state = {
   shockView: 'prod',
   lastSubResult: null,
   lastPriceResult: null,
+  lastPolicyResult: null,
+  policyBasis: 'total',
   priceMode: 'fx_all',
   linkageData: null,
   quadFilter: 'ALL',
@@ -52,61 +54,7 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
-/* Tutor Character Controller: clear, intuitive, everyday-language explanations */
-function setTutor(mood, topic, htmlText) {
-  document.querySelectorAll('#tutor-svg .mood').forEach((g) => g.classList.add('hidden'));
-  const el = document.querySelector(`#tutor-svg .mood-${mood}`) || document.querySelector('#tutor-svg .mood-guide');
-  if (el) el.classList.remove('hidden');
-  if (topic) $('tutor-topic').textContent = topic;
-  if (htmlText) $('tutor-speech').innerHTML = htmlText;
-  document.querySelectorAll('.concept-chip').forEach((c) => c.classList.remove('active'));
-}
-
-function explainConcept(key) {
-  const sec = state.currentProfile ? state.currentProfile.sector.name : '반도체·자동차 같은 제조업';
-  const pm = state.currentProfile ? fmtNum(state.currentProfile.kpi.prod_multiplier, 2) : '1.90';
-  const vm = state.currentProfile ? Math.round(state.currentProfile.kpi.dom_retain_pct) : 65;
-  const im = state.currentProfile ? Math.round(state.currentProfile.kpi.imp_leak_pct) : 35;
-
-  const isZeroDom = state.currentProfile && state.currentProfile.kpi.total_output <= 0;
-  const guides = {
-    prod: {
-      mood: 'insight',
-      topic: '개념 해설 · 생산유발계수',
-      html: isZeroDom
-        ? `<strong>생산유발계수</strong>는 “어떤 산업의 <strong>국산품에 100만 원</strong>어치 최종수요가 생기면, 협력업체까지 합쳐 국내 전체에서 총 얼마의 생산이 일어나는가?”를 뜻해요. (현재 선택된 <strong>${escHtml(sec)}</strong>은 국내 생산이 없는 전량 수입 품목이라 국산품 수요 분석을 적용할 수 없어 N/A로 표시됩니다. 원본 역행렬의 대각값은 그대로 보존합니다.)`
-        : `<strong>생산유발계수</strong>는 “어떤 산업의 <strong>국산품에 100만 원</strong>어치 최종수요가 생기면, 협력업체까지 합쳐 한국 경제 전체에서 총 얼마의 생산이 일어나는가?”를 뜻해요. 현재 <strong>${escHtml(sec)}</strong>의 계수가 <strong>${pm}</strong>이므로, 100만 원 주문이 부품·운송·전력 등으로 연쇄적으로 퍼져 총 <strong>${fmtNum(Number(pm.replace(/,/g,'')) * 100, 0)}만 원</strong>의 생산이 유발됩니다.`,
-    },
-    identity: {
-      mood: 'insight',
-      topic: '개념 해설 · 부가가치 + 수입 = 1.0',
-      html: isZeroDom
-        ? `국내에서 생산되는 산업이라면, 국산품 최종수요 <strong>100만 원</strong>은 결국 <strong>① 국내에 남는 소득(부가가치)</strong>과 <strong>② 해외 원재료·부품값(수입)</strong>으로 나뉘어 합계가 정확히 <strong>100%(1.0)</strong>가 됩니다. (단, 현재 <strong>${escHtml(sec)}</strong>처럼 국내 생산 자체가 없는 전량 수입 품목에는 이 국산품 수요 모형을 적용하지 않습니다.)`
-        : `국산품에 <strong>100만 원</strong>의 최종수요가 발생하면, 그 돈은 생산 과정을 거쳐 결국 <strong>① 국내에 남는 소득(임금·이윤·세금 = 부가가치)</strong>과 <strong>② 해외 원재료·부품값으로 빠져나가는 돈(수입)</strong> 딱 두 곳으로 나뉘어요. 그래서 현재 <strong>${escHtml(sec)}</strong>처럼 국내 잔존 <strong>${vm}%</strong>와 해외 누출 <strong>${im}%</strong>를 더하면 항상 정확히 <strong>100%(1.0)</strong>가 됩니다.`,
-    },
-    sub: {
-      mood: 'insight',
-      topic: '개념 해설 · 국산화(수입대체) 원리',
-      html: `해외에서 사 오던 부품을 국내 공장에서 대신 만들면(국산화), 단순히 수입액만 줄어드는 게 아니에요. 그 국내 부품 공장이 또 다른 국내 철강·전력·물류 업체의 물건을 사 쓰면서 <strong>꼬리에 꼬리를 무는 연쇄 생산</strong>이 새로 생깁니다. 이 실험은 기존 국내 생산이 있는 품목만 대체하고, 생산기술·가격·부가가치율이 일정하다고 가정해요. 신규 시설 투자나 공급 제약은 반영하지 않아요.`,
-    },
-    price: {
-      mood: 'guide',
-      topic: '개념 해설 · 환율과 가격모형',
-      html: `환율 상승률이 원화 수입가격에 100% 전가되고 다른 조건은 일정하다고 가정해요. 환율이 10% 오르면 수입 원유나 부품을 <strong>직접 사 오는 공장(직접 원가)</strong>만 비싸지는 게 아니에요. 그 공장에서 만든 전기·화학소재를 사 쓰는 다른 국내 산업들의 원가도 <strong>줄줄이 따라 오르게(간접 파급)</strong> 됩니다. <strong>[3. 환율·수입물가 파급]</strong> 탭의 가격모형은 이 직접+간접 연쇄 원가 상승률을 전 산업별로 정확히 계산해 줘요.`,
-    },
-    linkage: {
-      mood: 'guide',
-      topic: '개념 해설 · 영향력계수 vs 감응도계수',
-      html: `둘 다 전 산업 평균을 <strong>1.0</strong>으로 두고 비교하는 지표예요. <strong>영향력계수(후방연쇄)</strong>가 1보다 크면 “내가 잘 팔릴 때 부품을 대는 협력업체들을 크게 먹여 살리는 산업(예: 자동차·건설)”, <strong>감응도계수(전방연쇄)</strong>가 1보다 크면 “경기가 좋아질 때 다른 산업들이 재료로 꼭 사 가야 하는 산업(예: 전력·화학·금융)”이라고 이해하면 쉽습니다.`,
-    },
-  };
-
-  const g = guides[key];
-  if (!g) return;
-  setTutor(g.mood, g.topic, g.html);
-  const chip = document.querySelector(`.concept-chip[data-concept="${key}"]`);
-  if (chip) chip.classList.add('active');
-}
+function setTutor() {}
 
 // Requests are versioned by dataset and function. Stale responses never render.
 function ticket(kind) {
@@ -202,6 +150,7 @@ function onDatasetLoaded(info) {
   state.shocks = [];
   state.lastShockResult = null;
   state.lastPriceResult = null;
+  state.lastPolicyResult = null;
   state.linkageData = null;
   state.fdData = null;
   state.currentProfile = null; state.currentCode = '';
@@ -226,6 +175,7 @@ function onDatasetLoaded(info) {
   $('shock-result').classList.add('hidden');
   $('sub-result').classList.add('hidden');
   $('price-result').classList.add('hidden');
+  $('policy-result')?.classList.add('hidden');
   $('industry-search').value = '';
 
   if (state.sectors.length > 0) {
@@ -234,6 +184,7 @@ function onDatasetLoaded(info) {
   }
   loadSheetPreview();
   if ($('tab-price').classList.contains('active')) runPriceShock();
+  if ($('tab-policy')?.classList.contains('active')) runPolicyComp();
   if ($('ex-linkage').classList.contains('active')) ensureLinkageLoaded();
 }
 
@@ -705,6 +656,7 @@ async function runPriceShock() {
   if (!state.dataset || !state.ready || state.loading) return;
   const current = ticket('price');
   state.lastPriceResult = null; $('price-result').classList.add('hidden');
+  $('policy-result')?.classList.add('hidden');
   const pct = Number($('price-shock-pct').value);
   if ($('price-shock-pct').value.trim() === '' || !Number.isFinite(pct) || pct < -100 || pct > 1e6) {
     $('price-note').textContent = '변동률은 -100% 이상, 1,000,000% 이하로 입력해 주세요.';
@@ -799,6 +751,142 @@ function renderPriceResult(res) {
   html += '</tbody>';
   $('price-table').innerHTML = html;
   $('price-result').classList.remove('hidden');
+}
+
+
+/* TAB 4: Final Demand Policy Efficiency Comparison */
+async function runPolicyComp() {
+  if (!state.dataset || !state.ready || state.loading) return;
+  const budget = Number($('policy-budget')?.value);
+  if (!Number.isFinite(budget) || budget <= 0) {
+    alert('비교 예산은 0보다 큰 숫자로 입력해 주세요.');
+    return;
+  }
+  const current = ticket('policy');
+  try {
+    setStatus('정책 효율 비교 계산 중...', 'loading');
+    const res = await callWorker('policy_comp', { budget, basis: state.policyBasis });
+    if (current !== state.tickets.policy) return;
+    state.lastPolicyResult = res;
+    renderPolicyComp(res);
+    setStatus(`${state.dataset.label} 준비`, 'ready');
+  } catch (err) {
+    if (current !== state.tickets.policy) return;
+    setStatus('계산 오류', 'error');
+    alert(err.message);
+  }
+}
+
+function renderPolicyComp(res) {
+  const h = res.highlights || {};
+  const bp = h.best_prod || { name: '-', prod_coeff: 0, prod_amt: 0 };
+  const bv = h.best_va || { name: '-', dom_retain_pct: 0, va_amt: 0 };
+  const hi = h.highest_imp || { name: '-', imp_leak_pct: 0, imp_amt: 0 };
+
+  $('policy-highlights').innerHTML = `
+    <div class="kpi-box">
+      <div class="kpi-k">최고 생산유발 경로</div>
+      <div class="kpi-v" style="color:#1d4ed8;">${escHtml(bp.name)}</div>
+      <div class="kpi-u">계수 ${fmtNum(bp.prod_coeff, 4)} · ${fmtNum(bp.prod_amt, 0)} 백만원</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">최고 국내 부가가치(잔존율)</div>
+      <div class="kpi-v" style="color:#15803d;">${escHtml(bv.name)}</div>
+      <div class="kpi-u">잔존 ${bv.dom_retain_pct}% · ${fmtNum(bv.va_amt, 0)} 백만원</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-k">최고 해외 수입 누출</div>
+      <div class="kpi-v" style="color:#ea580c;">${escHtml(hi.name)}</div>
+      <div class="kpi-u">누출 ${hi.imp_leak_pct}% · ${fmtNum(hi.imp_amt, 0)} 백만원</div>
+    </div>
+  `;
+
+  // Stacked bars (excluding benchmark or showing all cleanly)
+  $('policy-bars').innerHTML = res.channels
+    .map((c) => `
+      <div class="policy-bar-row">
+        <div class="policy-bar-name" title="${escHtml(c.name)}">${c.is_benchmark ? '· ' : ''}${escHtml(c.name)}</div>
+        <div class="policy-track">
+          <div class="policy-dom" style="width:${Math.max(0, Math.min(100, c.dom_retain_pct))}%"></div>
+          <div class="policy-imp" style="width:${Math.max(0, Math.min(100, c.imp_leak_pct))}%"></div>
+        </div>
+        <div class="policy-bar-nums">
+          <span style="color:#1d4ed8;font-weight:700;">${c.dom_retain_pct}%</span> /
+          <span style="color:#ea580c;font-weight:700;">${c.imp_leak_pct}%</span>
+        </div>
+      </div>`)
+    .join('');
+
+  const isTotal = res.basis === 'total';
+  let html = `
+    <thead>
+      <tr>
+        <th>최종수요 경로</th>
+        <th>생산유발액 (백만원)</th>
+        <th>생산유발계수</th>
+        <th>국내 부가가치 (백만원)</th>
+        <th>잔존율 (%)</th>
+        <th>수입유발액 (백만원)</th>
+        <th>수입누출률 (%)</th>
+        ${isTotal ? '<th>직접수입 최종재 (%)</th>' : ''}
+      </tr>
+    </thead><tbody>`;
+
+  for (const c of res.channels) {
+    const cls = c.is_benchmark ? ' class="summary-row"' : '';
+    html += `
+      <tr${cls}>
+        <td><strong>${escHtml(c.name)}</strong></td>
+        <td class="num"><strong>${fmtNum(c.prod_amt, 0)}</strong></td>
+        <td class="num">${fmtNum(c.prod_coeff, 4)}</td>
+        <td class="num" style="color:#15803d;"><strong>${fmtNum(c.va_amt, 0)}</strong></td>
+        <td class="num">${fmtNum(c.dom_retain_pct, 2)}%</td>
+        <td class="num" style="color:#ea580c;"><strong>${fmtNum(c.imp_amt, 0)}</strong></td>
+        <td class="num">${fmtNum(c.imp_leak_pct, 2)}%</td>
+        ${isTotal ? `<td class="num">${fmtNum(c.direct_imp_share_pct, 2)}%</td>` : ''}
+      </tr>`;
+  }
+  html += '</tbody>';
+  $('policy-table').innerHTML = html;
+
+  // Populate channel drill-down selector
+  const sel = $('policy-channel-select');
+  const prevCode = sel.value;
+  sel.innerHTML = res.channels
+    .filter((c) => !c.is_benchmark)
+    .map((c) => `<option value="${escHtml(c.code)}">${escHtml(c.name)}</option>`)
+    .join('');
+  if (res.channels.some((c) => c.code === prevCode)) sel.value = prevCode;
+  renderPolicyTopSectors();
+
+  $('policy-result').classList.remove('hidden');
+}
+
+function renderPolicyTopSectors() {
+  const res = state.lastPolicyResult;
+  if (!res) return;
+  const code = $('policy-channel-select').value;
+  const ch = res.channels.find((c) => c.code === code) || res.channels[0];
+  if (!ch) return;
+  $('policy-top-note').textContent = `${ch.name} ${fmtNum(res.budget, 0)} 백만원 투입 시 산업별 생산유발액 (백만원, 비중 %)`;
+  renderMiniBars(
+    $('policy-top-sectors'),
+    ch.top_sectors.map((x) => ({ code: x.code, name: x.name, value: x.prod_amt, share_pct: x.share_pct })),
+    ''
+  );
+}
+
+function exportPolicyCsv() {
+  const res = state.lastPolicyResult;
+  if (!res) return;
+  const rows = [
+    ['기준예산(백만원)', res.budget, '분모기준', res.basis === 'total' ? '총최종수요(국산+수입)' : '국산최종수요(BOK표준)'],
+    ['코드', '최종수요경로', '생산유발액(백만원)', '생산유발계수', '부가가치유발액(백만원)', '국내잔존율(%)', '수입유발액(백만원)', '수입누출률(%)', '직접수입최종재(%)'],
+  ];
+  for (const c of res.channels) {
+    rows.push([c.code, c.name, c.prod_amt, c.prod_coeff, c.va_amt, c.dom_retain_pct, c.imp_amt, c.imp_leak_pct, c.direct_imp_share_pct]);
+  }
+  downloadCsv(rows, `io-2023-policy-comparison-${res.basis}.csv`);
 }
 
 function exportPriceCsv() {
@@ -988,10 +1076,6 @@ function renderLinkageTable() {
 document.addEventListener('DOMContentLoaded', () => {
   initWorker();
 
-  document.querySelectorAll('.concept-chip').forEach((btn) => {
-    btn.addEventListener('click', () => explainConcept(btn.dataset.concept));
-  });
-
   document.querySelectorAll('#dataset-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#dataset-seg .seg-btn').forEach((b) => b.classList.remove('active'));
@@ -1015,6 +1099,8 @@ document.addEventListener('DOMContentLoaded', () => {
       $(target).classList.add('active');
       if (target === 'tab-sub') {
         if ($('sub-result').classList.contains('hidden')) runImportSub();
+      } else if (target === 'tab-policy') {
+        if (!state.lastPolicyResult) runPolicyComp();
       } else if (target === 'tab-price') {
         if (!state.lastPriceResult) runPriceShock();
       } else if (target === 'tab-explore') {
@@ -1099,7 +1185,8 @@ document.addEventListener('DOMContentLoaded', () => {
       $('price-item-select').classList.toggle('hidden', state.priceMode !== 'single_item');
     });
   });
-  function clearPriceResult() { invalidate('price'); state.lastPriceResult = null; $('price-result').classList.add('hidden'); $('price-note').textContent = '입력 변경 · 다시 계산해 주세요.'; }
+  function clearPriceResult() { invalidate('price'); state.lastPriceResult = null; $('price-result').classList.add('hidden');
+  $('policy-result')?.classList.add('hidden'); $('price-note').textContent = '입력 변경 · 다시 계산해 주세요.'; }
   $('price-shock-pct').addEventListener('input', clearPriceResult);
   $('price-item-select').addEventListener('change', clearPriceResult);
   $('btn-run-price').addEventListener('click', runPriceShock);
@@ -1111,13 +1198,25 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('btn-export-price-csv').addEventListener('click', exportPriceCsv);
 
-  // v7: Tutor collapse toggle
-  $('btn-toggle-tutor')?.addEventListener('click', () => {
-    const card = document.querySelector('.tutor-card');
-    if (!card) return;
-    const collapsed = card.classList.toggle('collapsed');
-    $('btn-toggle-tutor').textContent = collapsed ? '해설 펴기' : '해설 접기';
+  // v8: Tab 4 Policy Efficiency Comparison bindings
+  $('btn-run-policy')?.addEventListener('click', runPolicyComp);
+  $('policy-budget')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runPolicyComp(); });
+  document.querySelectorAll('.policy-preset').forEach((b) => {
+    b.addEventListener('click', () => {
+      $('policy-budget').value = b.dataset.amt;
+      runPolicyComp();
+    });
   });
+  document.querySelectorAll('#policy-basis-seg .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#policy-basis-seg .seg-btn').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.policyBasis = b.dataset.basis;
+      runPolicyComp();
+    });
+  });
+  $('policy-channel-select')?.addEventListener('change', renderPolicyTopSectors);
+  $('btn-export-policy-csv')?.addEventListener('click', exportPolicyCsv);
 
   // v7: Tab 2 & Tab 4 CSV export
   $('btn-export-sub-csv')?.addEventListener('click', () => {

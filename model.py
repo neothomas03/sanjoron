@@ -864,6 +864,119 @@ class IOAnalyzer:
             'items': items,
         }
 
+
+    def get_policy_comparison(self, budget: float = 1000000.0, basis: str = 'total'):
+        """
+        최종수요 항목별 정책 효율 비교 (민간소비, 정부소비, 민간투자, 정부투자, 수출 + 전체).
+        basis == 'total': 총 최종수요(국산+수입) 기준 (v_tot/y_tot + m_tot/y_tot == 1.0)
+        basis == 'domestic': 국산 최종수요 기준 (v_tot/y_dom + (m_tot-y_imp)/y_dom == 1.0)
+        """
+        self._ensure_tech_matrices()
+        amt = float(budget)
+        if not np.isfinite(amt) or amt <= 0:
+            raise ValueError('기준 예산은 0보다 큰 유한한 숫자여야 합니다.')
+        if basis not in ('total', 'domestic'):
+            raise ValueError('기준 모드는 total 또는 domestic이어야 합니다.')
+
+        tot = self._parse_sheet('A표_총거래표(생산자)')
+        dom = self._parse_sheet('A표_국산거래표(생산자)')
+        imp = self._parse_sheet('A표_수입거래표(생산자)')
+        fd_p = self._parse_sheet('최종수요 항목별 생산유발액')
+        fd_v = self._parse_sheet('최종수요 항목별 부가가치유발액')
+        fd_m = self._parse_sheet('최종수요 항목별 수입유발액')
+
+        n = len(self.sectors)
+        ri_tot = fd_p['row_codes'].index('9819')
+
+        target_codes = [
+            ('9111', '민간소비지출', False),
+            ('9112', '정부소비지출', False),
+            ('9121', '민간투자 (민간고정자본형성)', False),
+            ('9122', '정부투자 (정부고정자본형성)', False),
+            ('9140', '수출', False),
+            ('9190', '전체 최종수요 (기준 평균)', True),
+        ]
+
+        channels = []
+        for code, short_name, is_benchmark in target_codes:
+            if code not in fd_p['col_codes']:
+                continue
+            j = fd_p['col_codes'].index(code)
+            ci_tot = tot['col_codes'].index(code)
+            ci_dom = dom['col_codes'].index(code)
+            ci_imp = imp['col_codes'].index(code)
+
+            y_tot = sum(tot['data'][i][ci_tot] for i in range(n))
+            y_dom = sum(dom['data'][i][ci_dom] for i in range(n))
+            y_imp = sum(imp['data'][i][ci_imp] for i in range(n))
+
+            p_tot = fd_p['data'][ri_tot][j]
+            v_tot = fd_v['data'][ri_tot][j]
+            m_tot = fd_m['data'][ri_tot][j]
+            m_indirect = m_tot - y_imp
+
+            if basis == 'total':
+                denom = y_tot
+                prod_c = p_tot / denom if denom > 0 else 0.0
+                va_c = v_tot / denom if denom > 0 else 0.0
+                imp_c = m_tot / denom if denom > 0 else 0.0
+                direct_imp_share = (y_imp / denom * 100.0) if denom > 0 else 0.0
+            else:
+                denom = y_dom
+                prod_c = p_tot / denom if denom > 0 else 0.0
+                va_c = v_tot / denom if denom > 0 else 0.0
+                imp_c = m_indirect / denom if denom > 0 else 0.0
+                direct_imp_share = 0.0
+
+            # Sector-level induced production scaled to `amt`
+            scale = (amt / denom) if denom > 0 else 0.0
+            top_sectors = []
+            for i in range(n):
+                val = fd_p['data'][i][j] * scale
+                if val > 1e-3:
+                    top_sectors.append({
+                        'code': self.sectors[i]['code'],
+                        'name': self.sectors[i]['name'],
+                        'prod_amt': round(float(val), 1),
+                        'va_amt': round(float(fd_v['data'][i][j] * scale), 1),
+                        'share_pct': round(float(fd_p['data'][i][j] / p_tot * 100.0) if p_tot > 0 else 0.0, 2),
+                    })
+            top_sectors.sort(key=lambda x: x['prod_amt'], reverse=True)
+
+            channels.append({
+                'code': code,
+                'name': short_name,
+                'is_benchmark': is_benchmark,
+                'prod_coeff': round(float(prod_c), 4),
+                'va_coeff': round(float(va_c), 4),
+                'imp_coeff': round(float(imp_c), 4),
+                'prod_amt': round(float(prod_c * amt), 1),
+                'va_amt': round(float(va_c * amt), 1),
+                'imp_amt': round(float(imp_c * amt), 1),
+                'dom_retain_pct': round(float(va_c * 100.0), 2),
+                'imp_leak_pct': round(float(imp_c * 100.0), 2),
+                'direct_imp_share_pct': round(float(direct_imp_share), 2),
+                'identity_error': float(va_c + imp_c - 1.0),
+                'identity_ok': bool(abs(va_c + imp_c - 1.0) <= 1e-5),
+                'top_sectors': top_sectors[:10],
+            })
+
+        policy_only = [c for c in channels if not c['is_benchmark']]
+        best_prod = max(policy_only, key=lambda x: x['prod_coeff']) if policy_only else None
+        best_va = max(policy_only, key=lambda x: x['va_coeff']) if policy_only else None
+        highest_imp = max(policy_only, key=lambda x: x['imp_coeff']) if policy_only else None
+
+        return {
+            'budget': round(amt, 1),
+            'basis': basis,
+            'channels': channels,
+            'highlights': {
+                'best_prod': best_prod,
+                'best_va': best_va,
+                'highest_imp': highest_imp,
+            },
+        }
+
     def get_final_demand_analysis(self, sector_code: str = ''):
         p_sheet = self._parse_sheet('최종수요 항목별 생산유발액')
         v_sheet = self._parse_sheet('최종수요 항목별 부가가치유발액')
@@ -937,6 +1050,10 @@ def run_price_shock(mode='fx_all', shock_pct=10.0, target_code=''):
 
 def get_linkage_analysis():
     return json.dumps(ANALYZER.get_linkage_analysis(), ensure_ascii=False, allow_nan=False)
+
+
+def get_policy_comparison(budget=1000000.0, basis='total'):
+    return json.dumps(ANALYZER.get_policy_comparison(float(budget), basis), ensure_ascii=False)
 
 
 def get_final_demand_analysis(sector_code=''):
