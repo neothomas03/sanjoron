@@ -14,7 +14,7 @@ async function initPyodide() {
       self.postMessage({ type: 'status', message: 'NumPy 로딩 중...' });
       await pyodide.loadPackage(['numpy']);
 
-      const resp = await fetch('./model.py?v=' + Date.now());
+      const resp = await fetch('./model.py?v=6');
       if (!resp.ok) throw new Error('model.py 로딩 실패 (HTTP ' + resp.status + ')');
       await pyodide.runPythonAsync(await resp.text());
       self.postMessage({ type: 'status', message: '준비됨' });
@@ -24,7 +24,7 @@ async function initPyodide() {
   return pyodideReadyPromise;
 }
 
-self.onmessage = async (event) => {
+async function handleMessage(event) {
   const { id, action, payload } = event.data;
   try {
     const py = await initPyodide();
@@ -42,8 +42,8 @@ self.onmessage = async (event) => {
       self.postMessage({ type: 'status', message: `${payload.label} 파싱 중...` });
       const pyBytes = py.toPy(new Uint8Array(buf));
       const fn = py.globals.get('load_excel');
-      const res = fn(pyBytes, payload.label);
-      pyBytes.destroy(); fn.destroy();
+      let res;
+      try { res = fn(pyBytes, payload.label); } finally { pyBytes.destroy(); fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
@@ -52,64 +52,64 @@ self.onmessage = async (event) => {
       self.postMessage({ type: 'status', message: `${payload.label} 파싱 중...` });
       const pyBytes = py.toPy(new Uint8Array(payload.buffer));
       const fn = py.globals.get('load_excel');
-      const res = fn(pyBytes, payload.label);
-      pyBytes.destroy(); fn.destroy();
+      let res;
+      try { res = fn(pyBytes, payload.label); } finally { pyBytes.destroy(); fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'sheet_preview') {
       const fn = py.globals.get('get_sheet_preview');
-      const res = fn(payload.sheetName, payload.rowQuery || '', payload.colQuery || '', payload.maxRows || 60, payload.maxCols || 16);
-      fn.destroy();
+      let res;
+      try { res = fn(payload.sheetName, payload.rowQuery || '', payload.colQuery || '', payload.maxRows || 60, payload.maxCols || 16, payload.rowOffset || 0, payload.colOffset || 0); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'sector_profile') {
       const fn = py.globals.get('get_sector_profile');
-      const res = fn(payload.sectorCode);
-      fn.destroy();
+      let res;
+      try { res = fn(payload.sectorCode); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'shock_sim') {
       const fn = py.globals.get('run_shock_simulation');
-      const res = fn(JSON.stringify(payload.shocks));
-      fn.destroy();
+      let res;
+      try { res = fn(JSON.stringify(payload.shocks)); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'import_sub') {
       const fn = py.globals.get('run_import_substitution');
-      const res = fn(payload.sectorCode, payload.subRatePct, payload.demandAmount);
-      fn.destroy();
+      let res;
+      try { res = fn(payload.sectorCode, payload.subRatePct, payload.demandAmount); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'price_shock') {
       const fn = py.globals.get('run_price_shock');
-      const res = fn(payload.mode, payload.shockPct, payload.targetCode || '');
-      fn.destroy();
+      let res;
+      try { res = fn(payload.mode, payload.shockPct, payload.targetCode || ''); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'linkage') {
       const fn = py.globals.get('get_linkage_analysis');
-      const res = fn();
-      fn.destroy();
+      let res;
+      try { res = fn(); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
 
     if (action === 'final_demand') {
       const fn = py.globals.get('get_final_demand_analysis');
-      const res = fn(payload.sectorCode || '');
-      fn.destroy();
+      let res;
+      try { res = fn(payload.sectorCode || ''); } finally { fn.destroy(); }
       self.postMessage({ id, ok: true, data: JSON.parse(res) });
       return;
     }
@@ -119,3 +119,7 @@ self.onmessage = async (event) => {
     self.postMessage({ id, ok: false, error: err.message || String(err) });
   }
 };
+
+// Serialize requests so asynchronous file downloads cannot reorder the active dataset.
+let queue = Promise.resolve();
+self.onmessage = event => { queue = queue.then(() => handleMessage(event)); };

@@ -1,4 +1,4 @@
-/* app.js - v5: Clean Modern UI + Explanatory Economics Tutor "이코(Eco)" */
+/* app.js - v6: Clean Modern UI + Explanatory Economics Tutor "이코(Eco)" */
 
 const state = {
   worker: null,
@@ -12,12 +12,15 @@ const state = {
   shocks: [],
   lastShockResult: null,
   shockView: 'prod',
+  lastSubResult: null,
   lastPriceResult: null,
   priceMode: 'fx_all',
   linkageData: null,
   quadFilter: 'ALL',
   fdData: null,
   sheetTimer: null,
+  ready: false, loading: false, epoch: 0, revisions: {},
+  rowOffset: 0, colOffset: 0, linkagePage: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -28,8 +31,10 @@ function setStatus(text, mode = 'loading') {
 }
 
 function fmtNum(val, digits = 0) {
-  if (val === null || val === undefined || Number.isNaN(Number(val))) return '-';
-  return Number(val).toLocaleString('ko-KR', {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return 'N/A';
+  const number = Number(val);
+  const shown = Math.abs(number) < 0.5 * 10 ** (-digits) ? 0 : number;
+  return shown.toLocaleString('ko-KR', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
@@ -63,26 +68,31 @@ function explainConcept(key) {
   const vm = state.currentProfile ? Math.round(state.currentProfile.kpi.dom_retain_pct) : 65;
   const im = state.currentProfile ? Math.round(state.currentProfile.kpi.imp_leak_pct) : 35;
 
+  const isZeroDom = state.currentProfile && state.currentProfile.kpi.total_output <= 0;
   const guides = {
     prod: {
       mood: 'insight',
       topic: '개념 해설 · 생산유발계수',
-      html: `<strong>생산유발계수</strong>는 “어떤 산업에 <strong>100만 원</strong>어치 주문이 들어오면, 협력업체들까지 합쳐 한국 경제 전체에서 총 얼마의 일감이 만들어지는가?”를 뜻해요. 예를 들어 현재 <strong>${escHtml(sec)}</strong>의 계수가 <strong>${pm}</strong>이라면, 100만 원 주문이 부품·운송·전력 등으로 연쇄적으로 퍼져 총 <strong>${fmtNum(Number(pm.replace(/,/g,'')) * 100, 0)}만 원</strong>의 생산이 일어난다는 의미입니다.`,
+      html: isZeroDom
+        ? `<strong>생산유발계수</strong>는 “어떤 산업의 <strong>국산품에 100만 원</strong>어치 최종수요가 생기면, 협력업체까지 합쳐 국내 전체에서 총 얼마의 생산이 일어나는가?”를 뜻해요. (현재 선택된 <strong>${escHtml(sec)}</strong>은 국내 생산이 없는 전량 수입 품목이라 국산품 수요 분석을 적용할 수 없어 N/A로 표시됩니다. 원본 역행렬의 대각값은 그대로 보존합니다.)`
+        : `<strong>생산유발계수</strong>는 “어떤 산업의 <strong>국산품에 100만 원</strong>어치 최종수요가 생기면, 협력업체까지 합쳐 한국 경제 전체에서 총 얼마의 생산이 일어나는가?”를 뜻해요. 현재 <strong>${escHtml(sec)}</strong>의 계수가 <strong>${pm}</strong>이므로, 100만 원 주문이 부품·운송·전력 등으로 연쇄적으로 퍼져 총 <strong>${fmtNum(Number(pm.replace(/,/g,'')) * 100, 0)}만 원</strong>의 생산이 유발됩니다.`,
     },
     identity: {
       mood: 'insight',
       topic: '개념 해설 · 부가가치 + 수입 = 1.0',
-      html: `소비자나 해외 바이어가 <strong>100만 원</strong>을 쓰면, 그 돈은 생산 과정을 거쳐 결국 <strong>① 국내에 남는 소득(임금·이윤·세금 = 부가가치)</strong>과 <strong>② 해외 원재료·부품값으로 빠져나가는 돈(수입)</strong> 딱 두 곳으로 나뉘어요. 그래서 현재 <strong>${escHtml(sec)}</strong>처럼 국내 잔존 <strong>${vm}%</strong>와 해외 누출 <strong>${im}%</strong>를 더하면 항상 정확히 <strong>100%(1.0)</strong>가 됩니다.`,
+      html: isZeroDom
+        ? `국내에서 생산되는 산업이라면, 국산품 최종수요 <strong>100만 원</strong>은 결국 <strong>① 국내에 남는 소득(부가가치)</strong>과 <strong>② 해외 원재료·부품값(수입)</strong>으로 나뉘어 합계가 정확히 <strong>100%(1.0)</strong>가 됩니다. (단, 현재 <strong>${escHtml(sec)}</strong>처럼 국내 생산 자체가 없는 전량 수입 품목에는 이 국산품 수요 모형을 적용하지 않습니다.)`
+        : `국산품에 <strong>100만 원</strong>의 최종수요가 발생하면, 그 돈은 생산 과정을 거쳐 결국 <strong>① 국내에 남는 소득(임금·이윤·세금 = 부가가치)</strong>과 <strong>② 해외 원재료·부품값으로 빠져나가는 돈(수입)</strong> 딱 두 곳으로 나뉘어요. 그래서 현재 <strong>${escHtml(sec)}</strong>처럼 국내 잔존 <strong>${vm}%</strong>와 해외 누출 <strong>${im}%</strong>를 더하면 항상 정확히 <strong>100%(1.0)</strong>가 됩니다.`,
     },
     sub: {
       mood: 'insight',
       topic: '개념 해설 · 국산화(수입대체) 원리',
-      html: `해외에서 사 오던 부품을 국내 공장에서 대신 만들면(국산화), 단순히 수입액만 줄어드는 게 아니에요. 그 국내 부품 공장이 또 다른 국내 철강·전력·물류 업체의 물건을 사 쓰면서 <strong>꼬리에 꼬리를 무는 연쇄 생산</strong>이 새로 생깁니다. 그래서 국산화 시뮬레이션에서는 국내 총생산 증가폭이 수입 절감액보다 더 크게 나타나요.`,
+      html: `해외에서 사 오던 부품을 국내 공장에서 대신 만들면(국산화), 단순히 수입액만 줄어드는 게 아니에요. 그 국내 부품 공장이 또 다른 국내 철강·전력·물류 업체의 물건을 사 쓰면서 <strong>꼬리에 꼬리를 무는 연쇄 생산</strong>이 새로 생깁니다. 이 실험은 기존 국내 생산이 있는 품목만 대체하고, 생산기술·가격·부가가치율이 일정하다고 가정해요. 신규 시설 투자나 공급 제약은 반영하지 않아요.`,
     },
     price: {
       mood: 'guide',
       topic: '개념 해설 · 환율과 가격모형',
-      html: `환율이 10% 오르면 수입 원유나 부품을 <strong>직접 사 오는 공장(직접 원가)</strong>만 비싸지는 게 아니에요. 그 공장에서 만든 전기·화학소재를 사 쓰는 다른 국내 산업들의 원가도 <strong>줄줄이 따라 오르게(간접 파급)</strong> 됩니다. <strong>[3. 환율·수입물가 파급]</strong> 탭의 가격모형은 이 직접+간접 연쇄 원가 상승률을 전 산업별로 정확히 계산해 줘요.`,
+      html: `환율 상승률이 원화 수입가격에 100% 전가되고 다른 조건은 일정하다고 가정해요. 환율이 10% 오르면 수입 원유나 부품을 <strong>직접 사 오는 공장(직접 원가)</strong>만 비싸지는 게 아니에요. 그 공장에서 만든 전기·화학소재를 사 쓰는 다른 국내 산업들의 원가도 <strong>줄줄이 따라 오르게(간접 파급)</strong> 됩니다. <strong>[3. 환율·수입물가 파급]</strong> 탭의 가격모형은 이 직접+간접 연쇄 원가 상승률을 전 산업별로 정확히 계산해 줘요.`,
     },
     linkage: {
       mood: 'guide',
@@ -98,72 +108,92 @@ function explainConcept(key) {
   if (chip) chip.classList.add('active');
 }
 
+// Requests are versioned by dataset and function. Stale responses never render.
+function ticket(kind) {
+  const rev = (state.revisions[kind] || 0) + 1;
+  state.revisions[kind] = rev;
+  const epoch = state.epoch;
+  return () => state.ready && !state.loading && epoch === state.epoch && rev === state.revisions[kind];
+}
+function invalidate(kind) { state.revisions[kind] = (state.revisions[kind] || 0) + 1; }
+function setLoadControls() {
+  const disabled = !state.ready || state.loading;
+  ['btn-load-excel','btn-quick-start','local-file-input'].forEach(id => $(id).disabled = disabled);
+  $('workspace').inert = state.loading || !state.ready;
+  $('btn-retry-engine').classList.toggle('hidden', state.ready || state.loading);
+}
+function failWorker(message) {
+  const worker = state.worker;
+  state.worker = null;
+  if (worker) worker.terminate();
+  state.ready = false; state.loading = false; state.epoch++;
+  for (const h of state.pending.values()) { clearTimeout(h.timer); h.reject(new Error(message)); }
+  state.pending.clear();
+  state.dataset = null; state.currentCode = ''; state.currentProfile = null;
+  state.lastShockResult = null; state.lastPriceResult = null; state.linkageData = null;
+  $('workspace').classList.add('hidden'); $('empty-state').classList.remove('hidden');
+  setLoadControls(); setStatus(message, 'error');
+  setTutor('alert', '분석 엔진 연결 오류', '분석 엔진을 다시 시작한 뒤 자료를 불러와 주세요. 인터넷 연결 및 CDN 접근 여부도 확인해 주세요.');
+}
 function callWorker(action, payload = {}) {
   return new Promise((resolve, reject) => {
+    if (!state.worker) { reject(new Error('분석 엔진이 준비되지 않았습니다.')); return; }
     const id = ++state.reqId;
-    state.pending.set(id, { resolve, reject });
-    state.worker.postMessage({ id, action, payload });
+    const timer = setTimeout(() => failWorker('분석 요청 시간 초과'), 300000);
+    state.pending.set(id, { resolve, reject, timer });
+    try { state.worker.postMessage({ id, action, payload }); }
+    catch (err) { clearTimeout(timer); state.pending.delete(id); reject(err); }
   });
 }
-
-function initWorker() {
-  state.worker = new Worker('./worker.js');
-  state.worker.onmessage = (e) => {
-    const msg = e.data;
-    if (msg.type === 'status') {
-      setStatus(msg.message, 'loading');
-      return;
+async function initWorker() {
+  if (state.worker) return;
+  state.loading = true; setLoadControls(); setStatus('엔진 초기화 중...', 'loading');
+  try {
+    const worker = new Worker('./worker.js?v=6');
+    state.worker = worker;
+    worker.onmessage = (e) => {
+      if (worker !== state.worker) return;
+      const msg = e.data;
+      if (msg.type === 'status') { setStatus(msg.message, 'loading'); return; }
+      const h = state.pending.get(msg.id);
+      if (!h) return;
+      clearTimeout(h.timer); state.pending.delete(msg.id);
+      if (msg.ok) h.resolve(msg.data); else h.reject(new Error(msg.error || '오류 발생'));
+    };
+    worker.onerror = () => { if (worker === state.worker) failWorker('워커 오류'); };
+    worker.onmessageerror = () => { if (worker === state.worker) failWorker('워커 메시지 오류'); };
+    await callWorker('init');
+    if (worker !== state.worker) return;
+    state.ready = true; state.loading = false; setLoadControls(); setStatus('준비됨', 'ready');
+  } catch (err) { failWorker('초기화 실패: ' + err.message); }
+}
+async function loadDataset(action, payload, label) {
+  if (!state.ready || state.loading) return;
+  state.loading = true; state.epoch++; clearTimeout(state.sheetTimer); setLoadControls();
+  setTutor('guide', '자료 불러오는 중', `<strong>${escHtml(label)}</strong> 투입산출표를 검증하고 있어요.`);
+  try {
+    const info = await callWorker(action, await payload());
+    state.loading = false; setLoadControls(); onDatasetLoaded(info);
+  } catch (err) {
+    if (!state.ready) return;
+    state.loading = false; setLoadControls();
+    if (state.dataset) {
+      // Python validates a candidate before replacing the active analyzer.
+      selectIndustry(state.currentCode); loadSheetPreview();
+      if ($('ex-linkage').classList.contains('active')) ensureLinkageLoaded();
     }
-    const h = state.pending.get(msg.id);
-    if (!h) return;
-    state.pending.delete(msg.id);
-    if (msg.ok) h.resolve(msg.data);
-    else h.reject(new Error(msg.error || '오류 발생'));
-  };
-  state.worker.onerror = () => setStatus('워커 오류', 'error');
-
-  callWorker('init')
-    .then(() => {
-      setStatus('준비됨', 'ready');
-      $('btn-load-excel').disabled = false;
-      $('btn-quick-start').disabled = false;
-    })
-    .catch((err) => setStatus('초기화 실패: ' + err.message, 'error'));
-}
-
-/* Dataset Loading */
-async function loadSelectedExcel() {
-  const btn = state.selectedDatasetBtn || document.querySelector('#dataset-seg .seg-btn.active');
-  $('btn-load-excel').disabled = true;
-  $('btn-quick-start').disabled = true;
-  setTutor('guide', '자료 불러오는 중', `<strong>${escHtml(btn.dataset.label)}</strong> 투입산출표를 읽고 있어요. 파일이 크더라도 브라우저 안에서 안전하게 처리됩니다.`);
-  try {
-    const info = await callWorker('load_url', { url: btn.dataset.url, label: btn.dataset.label });
-    onDatasetLoaded(info);
-  } catch (err) {
-    setStatus('로딩 오류', 'error');
-    setTutor('alert', '불러오기 오류', '엑셀 파일을 읽는 중 문제가 생겼어요. 저장소에 <code>data/</code> 폴더와 엑셀 파일이 함께 올라가 있는지 확인해 주세요.');
+    setStatus('파일 오류 · 기존 자료 유지', 'error');
     alert('엑셀 로딩 실패:\n' + err.message);
-  } finally {
-    $('btn-load-excel').disabled = false;
-    $('btn-quick-start').disabled = false;
-  }
+  } finally { $('local-file-input').value = ''; }
 }
-
-async function loadLocalExcel(file) {
+function loadSelectedExcel() {
+  const btn = state.selectedDatasetBtn || document.querySelector('#dataset-seg .seg-btn.active');
+  return loadDataset('load_url', async () => ({url: btn.dataset.url, label: btn.dataset.label}), btn.dataset.label);
+}
+function loadLocalExcel(file) {
   if (!file) return;
-  $('btn-load-excel').disabled = true;
-  try {
-    const buffer = await file.arrayBuffer();
-    const info = await callWorker('load_buffer', { buffer, label: file.name });
-    onDatasetLoaded(info);
-  } catch (err) {
-    setStatus('파일 오류', 'error');
-    alert('로컬 파일 오류:\n' + err.message);
-  } finally {
-    $('btn-load-excel').disabled = false;
-    $('local-file-input').value = '';
-  }
+  if (!/\.xlsx$/i.test(file.name) || file.size > 50_000_000) { alert('50MB 이하 .xlsx 파일을 선택해 주세요.'); $('local-file-input').value = ''; return; }
+  return loadDataset('load_buffer', async () => ({buffer: await file.arrayBuffer(), label: file.name}), file.name);
 }
 
 function onDatasetLoaded(info) {
@@ -174,7 +204,10 @@ function onDatasetLoaded(info) {
   state.lastPriceResult = null;
   state.linkageData = null;
   state.fdData = null;
-
+  state.currentProfile = null; state.currentCode = '';
+  state.rowOffset = state.colOffset = state.linkagePage = 0;
+  ['sheet-table','linkage-table','linkage-chart-wrap','sheet-info-line','linkage-page-note'].forEach(id => $(id).innerHTML = '');
+  $('row-search').value = $('col-search').value = '';
   $('empty-state').classList.add('hidden');
   $('workspace').classList.remove('hidden');
   $('dataset-summary').textContent = `${info.label} · ${info.year} ${info.price_basis} · ${info.sector_count}개 산업`;
@@ -188,6 +221,7 @@ function onDatasetLoaded(info) {
     .map((s) => `<option value="${escHtml(s.code)}">[${escHtml(s.code)}] ${escHtml(s.name)}</option>`)
     .join('');
 
+  ['shock-note','sub-note','price-note'].forEach(id => $(id).textContent = '');
   $('shock-queue').classList.add('hidden');
   $('shock-result').classList.add('hidden');
   $('sub-result').classList.add('hidden');
@@ -199,6 +233,8 @@ function onDatasetLoaded(info) {
     selectIndustry(def.code);
   }
   loadSheetPreview();
+  if ($('tab-price').classList.contains('active')) runPriceShock();
+  if ($('ex-linkage').classList.contains('active')) ensureLinkageLoaded();
 }
 
 /* Autocomplete Industry Selector */
@@ -234,7 +270,17 @@ function renderIndustryDropdown(query = '') {
 
 async function selectIndustry(code) {
   const sec = state.sectors.find((s) => s.code === code);
-  if (!sec) return;
+  if (!sec || !state.ready || state.loading) return;
+  const current = ticket('profile');
+  invalidate('shock'); invalidate('sub');
+  state.lastShockResult = null; state.currentProfile = null;
+  ['kpi-strip','leak-meter','shock-result','sub-result'].forEach(id => $(id).classList.add('hidden'));
+  ['top-induced-imports','direct-imp-inputs','top-inputs-list','top-outputs-list','fd-sector-wrap','fd-total-table'].forEach(id => $(id).innerHTML = '');
+  $('fd-sector-title').textContent = '분석 중...';
+  $('sub-note').textContent = sec.domestic_available ? '' : '국내 생산이 없는 품목은 국산화 실험 대상이 아닙니다.';
+  $('shock-note').textContent = sec.domestic_available ? '' : '국내 생산이 없는 품목은 국산품 최종수요 충격을 적용할 수 없습니다.';
+  $('btn-add-shock').disabled = !sec.domestic_available;
+  $('btn-run-sub').disabled = !sec.domestic_available;
   state.currentCode = code;
   const tagText = `[${sec.code}] ${sec.name}`;
   $('selected-industry-tag').textContent = tagText;
@@ -247,13 +293,17 @@ async function selectIndustry(code) {
       callWorker('sector_profile', { sectorCode: code }),
       callWorker('final_demand', { sectorCode: code }),
     ]);
+    if (!current()) return;
     state.currentProfile = profile;
     state.fdData = fd;
     renderProfile(profile);
     renderFinalDemand(fd);
     await runShockSim(false);
+    if (!current()) return;
+    if ($('tab-sub').classList.contains('active') && sec.domestic_available) runImportSub();
     setStatus(`${state.dataset.label} 준비`, 'ready');
   } catch (err) {
+    if (!current()) return;
     setStatus('분석 오류', 'error');
     alert(err.message);
   }
@@ -272,17 +322,23 @@ function renderProfile(res) {
     ? ` 특히 <strong>${escHtml(topImp.name)}</strong> 품목이 전체 수입유발의 <strong>${topImp.share_pct}%</strong>를 차지해 가장 큰 해외 지출 요인이에요.`
     : '';
 
-  if (k.imp_leak_pct >= 35) {
+  if (k.total_output <= 0 || (k.va_multiplier + k.imp_multiplier) < 0.01) {
+    setTutor(
+      'guide',
+      `쉬운 해설 · ${secName} (전량 수입 품목)`,
+      `<strong>${escHtml(secName)}</strong>은 2023년 투입산출표 기준 <strong>국내 생산이 없는 전량 수입 품목</strong>이에요. 국산품 최종수요를 적용할 수 없으므로 분석용 유발계수와 잔존율은 N/A로 표시해요. 원본 생산유발계수는 원본 시트에서 확인할 수 있으며, 이 품목의 가격 변동 영향은 <strong>[3. 환율·수입물가 파급]</strong>에서 특정 수입 품목 충격으로 분석할 수 있습니다.`
+    );
+  } else if (k.imp_leak_pct >= 35) {
     setTutor(
       'alert',
       `쉬운 해설 · ${secName}`,
-      `쉽게 말해 <strong>${escHtml(secName)}</strong>에 <strong>100만 원</strong>을 쓰면 국내에서 총 <strong>${fmtManwon(prod100)}</strong>의 일감이 돌지만, 최종 소득은 국내에 <strong>${dom100}만 원</strong>만 남고 <strong>${imp100}만 원</strong>은 원재료 수입 등으로 해외로 빠져나가요.${impDetail} <strong>[2. 소부장 국산화 실험실]</strong>에서 수입을 줄이면 어떻게 바뀌는지 실험해 보세요.`
+      `쉽게 말해 <strong>${escHtml(secName)}</strong> 국산품에 <strong>100만 원</strong>어치 수요가 생기면 국내에서 총 <strong>${fmtManwon(prod100)}</strong>의 생산이 일어나지만, 최종 소득은 국내에 <strong>${dom100}만 원</strong>만 남고 <strong>${imp100}만 원</strong>은 원재료 수입 등으로 해외로 빠져나가요.${impDetail} <strong>[2. 소부장 국산화 실험실]</strong>에서 수입을 줄이면 어떻게 바뀌는지 실험해 보세요.`
     );
   } else {
     setTutor(
       'insight',
       `쉬운 해설 · ${secName}`,
-      `쉽게 말해 <strong>${escHtml(secName)}</strong>에 <strong>100만 원</strong>어치 수요가 생기면, 협력업체까지 합쳐 한국 경제에 총 <strong>${fmtManwon(prod100)}</strong>의 생산이 일어나요. 그중 <strong>${dom100}만 원</strong>이 국내 임금·이윤(부가가치)으로 남고, 해외 수입으로 빠져나가는 돈은 <strong>${imp100}만 원</strong> 수준으로 국내 잔존 비중이 높은 편이에요.${impDetail}`
+      `쉽게 말해 <strong>${escHtml(secName)}</strong> 국산품에 <strong>100만 원</strong>어치 수요가 생기면, 협력업체까지 합쳐 한국 경제에 총 <strong>${fmtManwon(prod100)}</strong>의 생산이 일어나요. 총생산에는 중간재가 포함되므로 GDP 증가와는 달라요. 그중 <strong>${dom100}만 원</strong>이 국내 임금·이윤(부가가치)으로 남고, 해외 수입으로 빠져나가는 돈은 <strong>${imp100}만 원</strong> 수준으로 국내 잔존 비중이 높은 편이에요.${impDetail}`
     );
   }
 
@@ -300,7 +356,7 @@ function renderProfile(res) {
     <div class="kpi-box">
       <div class="kpi-k">부가가치 / 수입유발계수</div>
       <div class="kpi-v">${fmtNum(k.va_multiplier, 4)} / <span style="color:#ea580c;">${fmtNum(k.imp_multiplier, 4)}</span></div>
-      <div class="kpi-u">원/원 (국내잔존 + 수입누출 = 1.0)</div>
+      <div class="kpi-u">원/원 (국내 생산품 기준 합계 1.0)</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">영향력 / 감응도계수</div>
@@ -315,7 +371,7 @@ function renderProfile(res) {
   $('leak-summary-text').innerHTML =
     `<span style="color:#1d4ed8;font-weight:700;">국내 부가가치 잔존 ${k.dom_retain_pct}%</span> · ` +
     `<span style="color:#ea580c;font-weight:700;">해외 수입 누출 ${k.imp_leak_pct}%</span>`;
-  $('leak-meter').classList.remove('hidden');
+  if (k.total_output > 0) $('leak-meter').classList.remove('hidden');
 
   renderMiniBars(
     $('top-induced-imports'),
@@ -386,47 +442,50 @@ function renderShockQueue() {
 
 function addCurrentShock() {
   const amt = Number($('shock-amount').value);
-  if (!state.currentCode || !Number.isFinite(amt) || amt === 0) return;
+  if (!state.currentCode || !state.ready || state.loading || !Number.isFinite(amt) || amt === 0 || Math.abs(amt)>1e15) { alert('유효한 0이 아닌 충격 금액을 입력해 주세요.'); return; }
   const sec = state.sectors.find((s) => s.code === state.currentCode);
+  if (!sec?.domestic_available) return;
   const existing = state.shocks.find((x) => x.code === state.currentCode);
-  if (existing) existing.amount += amt;
+  if (existing) {
+    if (Math.abs(existing.amount + amt)>1e15) { alert('누적 충격 금액이 너무 큽니다.'); return; }
+    existing.amount += amt;
+  }
   else state.shocks.push({ code: state.currentCode, name: sec ? sec.name : state.currentCode, amount: amt });
   renderShockQueue();
   runShockSim(true);
 }
 
+function clearShockResult() {
+  invalidate('shock'); state.lastShockResult = null; $('shock-result').classList.add('hidden');
+}
+function signed(v, digits=0) { return (v > 0 ? '+' : '') + fmtNum(v, digits); }
+function pctText(v, digits=2) { return v == null ? 'N/A' : fmtNum(v,digits) + '%'; }
 async function runShockSim(updateTutor = true) {
-  if (!state.currentCode) return;
-  let shocks = state.shocks;
-  if (shocks.length === 0) {
+  if (!state.currentCode || !state.ready || state.loading) return;
+  clearShockResult();
+  const current = ticket('shock');
+  let shocks = state.shocks.map(x => ({...x}));
+  if (!shocks.length) {
     const amt = Number($('shock-amount').value);
-    if (!Number.isFinite(amt) || amt === 0) return;
+    const sec = state.sectors.find(s => s.code === state.currentCode);
+    if (!sec?.domestic_available) { $('shock-note').textContent = '국내 생산이 없는 품목은 국산품 수요충격을 적용할 수 없습니다.'; return; }
+    if (!Number.isFinite(amt) || amt === 0 || Math.abs(amt)>1e15) { $('shock-note').textContent = '유효한 0이 아닌 충격 금액을 입력해 주세요.'; return; }
     shocks = [{ code: state.currentCode, amount: amt }];
   }
+  if (shocks.every(x => x.amount === 0)) { $('shock-note').textContent = '모든 순충격이 0입니다.'; return; }
+  $('shock-note').textContent = '계산 중...';
   try {
     const res = await callWorker('shock_sim', { shocks });
-    state.lastShockResult = res;
-    renderShockResult(res);
-
+    if (!current()) return;
+    state.lastShockResult = res; renderShockResult(res);
+    $('shock-note').textContent = res.summary.mixed ? '증가·감소 혼합 충격: 잔존율 및 산업별 순효과 비중은 N/A로 표시합니다.' : '';
     if (updateTutor) {
       const s = res.summary;
-      const indirectBeneficiary = (res.top_effects || []).find((e) => e.direct_shock === 0);
-      const topImp = (res.top_imp_effects || [])[0];
-      const benText = indirectBeneficiary
-        ? ` 직접 주문이 없던 협력 산업 중에서는 <strong>${escHtml(indirectBeneficiary.name)}</strong>이 <strong>${fmtNum(indirectBeneficiary.prod_effect, 0)} 백만원</strong>으로 가장 큰 간접 수혜를 봐요.`
-        : '';
-      const impText = topImp
-        ? ` 동시에 해외에서는 <strong>${escHtml(topImp.name)}</strong> 수입이 <strong>${fmtNum(topImp.imp_effect, 0)} 백만원</strong> 늘어납니다.`
-        : '';
-      setTutor(
-        'guide',
-        '수요충격 시뮬레이션 해설',
-        `<strong>${fmtNum(s.total_shock, 0)} 백만원</strong>을 투입하면 직접 생산 외에 협력업체로 번지는 <strong>간접 파급효과만 ${fmtNum(s.indirect_prod, 0)} 백만원</strong>이 추가로 생겨요.${benText}${impText}`
-      );
+      const item = res.top_effects.find(e => e.direct_shock === 0);
+      const detail = item ? ` 직접 주문 변화가 없는 ${escHtml(item.name)}의 생산 변화는 ${signed(item.prod_effect)} 백만원이에요.` : '';
+      setTutor('guide', '수요충격 시뮬레이션 해설', `국산품 최종수요 순변화는 <strong>${signed(s.total_shock)} 백만원</strong>, 총생산 변화는 <strong>${signed(s.total_prod)} 백만원</strong>이에요. 간접 생산 ${signed(s.indirect_prod)}, 국내 부가가치 ${signed(s.total_va)}, 수입 ${signed(s.total_imp)} 백만원이 계산됐어요.${detail} 총생산은 중간재를 포함하므로 GDP와 다릅니다.${s.net_zero ? ' 순수요가 0이므로 승수는 정의되지 않아요.' : ''}`);
     }
-  } catch (err) {
-    alert(err.message);
-  }
+  } catch (err) { if (current()) $('shock-note').textContent = err.message; }
 }
 
 function renderShockResult(res) {
@@ -445,17 +504,32 @@ function renderShockResult(res) {
     <div class="kpi-box">
       <div class="kpi-k">국내 부가가치유발 (ΔV)</div>
       <div class="kpi-v" style="color:#15803d;">${fmtNum(s.total_va, 0)}</div>
-      <div class="kpi-u">백만원 · 잔존율 ${s.dom_retain_pct}%</div>
+      <div class="kpi-u">백만원 · 잔존율 ${pctText(s.dom_retain_pct)}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">해외 수입유발 (ΔM)</div>
       <div class="kpi-v" style="color:#ea580c;">${fmtNum(s.total_imp, 0)}</div>
-      <div class="kpi-u">백만원 · 누출률 ${s.imp_leak_pct}%</div>
+      <div class="kpi-u">백만원 · 누출률 ${pctText(s.imp_leak_pct)}</div>
     </div>
   `;
 
   $('shock-identity').textContent =
-    `항등식 검증: ΔV(${fmtNum(s.total_va, 1)}) + ΔM(${fmtNum(s.total_imp, 1)}) = ${fmtNum(s.va_plus_imp, 1)} 백만원`;
+    `항등식 ${s.identity_ok ? "통과" : "불일치"}: ΔV+ΔM = ${fmtNum(s.va_plus_imp, 2)}, ΔY = ${fmtNum(s.total_shock, 2)} 백만원 (오차 ${fmtNum(s.identity_error, 6)})`;
+
+  const vb = s.va_breakdown;
+  const vbEl = $('va-breakdown-strip');
+  if (vb && vbEl) {
+    const sh = (p) => (p === null || p === undefined ? '' : ` (${p}%)`);
+    vbEl.innerHTML = `
+      <span class="va-breakdown-title">부가가치 분배 구조 (백만원):</span>
+      <span class="va-breakdown-items">
+        <span class="va-item">피용자보수(임금) <strong>${fmtNum(vb.wage, 0)}</strong>${sh(vb.wage_share_pct)}</span>
+        <span class="va-item">영업잉여(이윤) <strong>${fmtNum(vb.profit, 0)}</strong>${sh(vb.profit_share_pct)}</span>
+        <span class="va-item">고정자본소모 <strong>${fmtNum(vb.depr, 0)}</strong>${sh(vb.depr_share_pct)}</span>
+        <span class="va-item">생산세(순) <strong>${fmtNum(vb.tax, 0)}</strong>${sh(vb.tax_share_pct)}</span>
+      </span>`;
+    vbEl.classList.remove('hidden');
+  }
 
   renderShockTable();
   $('shock-result').classList.remove('hidden');
@@ -486,7 +560,7 @@ function renderShockTable() {
           <td class="num">
             <span class="inline-bar-wrap">
               <span class="inline-bar"><span style="width:${pctW}%;background:#ea580c;"></span></span>
-              ${fmtNum(e.imp_share_pct, 1)}%
+              ${pctText(e.imp_share_pct, 1)}
             </span>
           </td>
           <td class="num">${fmtNum(e.prod_effect, 1)}</td>
@@ -521,7 +595,7 @@ function renderShockTable() {
         <td class="num">
           <span class="inline-bar-wrap">
             <span class="inline-bar"><span style="width:${pctW}%"></span></span>
-            ${fmtNum(e.prod_share_pct, 1)}%
+            ${pctText(e.prod_share_pct, 1)}
           </span>
         </td>
       </tr>`;
@@ -534,70 +608,82 @@ function exportShockCsv() {
   if (!state.lastShockResult) return;
   const rows = [['코드', '산업명', '직접충격(백만원)', '생산유발(백만원)', '간접유발(백만원)', '부가가치유발(백만원)', '수입유발(백만원)', '생산비중(%)', '수입비중(%)']];
   for (const e of state.lastShockResult.all_effects) {
-    rows.push([e.code, `"${String(e.name).replace(/"/g, '""')}"`, e.direct_shock, e.prod_effect, e.indirect_effect, e.va_effect, e.imp_effect, e.prod_share_pct, e.imp_share_pct]);
+    rows.push([e.code, e.name, e.direct_shock, e.prod_effect, e.indirect_effect, e.va_effect, e.imp_effect, e.prod_share_pct, e.imp_share_pct]);
   }
   downloadCsv(rows, 'io-2023-shock-and-import.csv');
 }
 
 function downloadCsv(rows, filename) {
-  const csv = '\uFEFF' + rows.map((r) => r.join(',')).join('\n');
+  // Excel auto-converts numeric codes; use a controlled constant text formula for digit-only codes.
+  const cell = (v, i, row) => {
+    if (v == null) return '';
+    if (typeof v === 'number') return String(v);
+    let t = String(v);
+    if (row > 0 && i === 0 && /^\d+$/.test(t)) t = `="${t}"`;
+    else if (/^[\s]*[=+@-]/.test(t) || /^[\t\r\n]/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
+  const csv = '\uFEFF' + rows.map((r,j) => r.map((v,i)=>cell(v,i,j)).join(',')).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 /* TAB 2: Import Substitution Lab */
 async function runImportSub() {
-  if (!state.currentCode) return;
+  if (!state.currentCode || !state.ready || state.loading) return;
+  const current = ticket('sub');
+  $('sub-result').classList.add('hidden');
+  if (!state.sectors.find(s => s.code === state.currentCode)?.domestic_available) return;
+  $('sub-note').textContent = '계산 중...';
   const rate = Number($('sub-rate-slider').value);
   try {
     setStatus('국산화 계산 중...', 'loading');
     const res = await callWorker('import_sub', {
       sectorCode: state.currentCode,
       subRatePct: rate,
-      demandAmount: 1000000.0,
+      demandAmount: Math.max(1, Number($('sub-demand-amount')?.value) || 1000000.0),
     });
+    if (!current()) return;
     renderImportSub(res);
 
-    const topGain = (res.top_prod_gains || [])[0];
-    const gainNote = topGain ? ` 특히 국내 <strong>${escHtml(topGain.name)}</strong> 산업의 생산이 <strong>+${fmtNum(topGain.gain, 0)} 백만원</strong> 늘며 가장 큰 수혜를 입습니다.` : '';
-    setTutor(
-      'insight',
-      `국산화 해설 · ${res.sector.name} (${res.sub_rate_pct}% 대체)`,
-      `해외에서 사 오던 중간재의 <strong>${res.sub_rate_pct}%</strong>를 국내에서 조달하면, 수입이 <strong>${fmtNum(res.diff.imp_saving, 0)} 백만원</strong> 줄어드는 동시에 국내 공장이 다른 국내 원재료를 사 쓰는 연쇄효과까지 더해져 <strong>총생산이 +${fmtNum(res.diff.prod_gain, 0)} 백만원</strong> 늘어납니다.${gainNote}`
-    );
+    const d = res.diff;
+    setTutor('insight', `국산화 해설 · ${res.sector.name}`, `기존 국내 생산이 있는 수입 중간재의 ${res.sub_rate_pct}%만 대체했어요. 전체 양의 수입 중간투입 기준 실제 대체율은 ${res.effective_rate_pct}%입니다. 총생산 변화 <strong>${signed(d.prod_gain)} 백만원</strong>, 국내 부가가치 변화 ${signed(d.va_gain)} 백만원, 수입 절감 ${signed(d.imp_saving)} 백만원이에요. 신규 투자·가격·공급 제약은 반영하지 않았어요.`);
     setStatus(`${state.dataset.label} 완료`, 'ready');
   } catch (err) {
-    setStatus('계산 오류', 'error');
-    alert(err.message);
+    if (!current()) return;
+    setStatus('계산 오류', 'error'); $('sub-note').textContent = err.message;
   }
 }
 
 function renderImportSub(res) {
+  state.lastSubResult = res;
+  $('btn-export-sub-csv')?.classList.remove('hidden');
   const b = res.before, a = res.after, d = res.diff;
+  $('sub-note').textContent = `실제 대체율 ${res.effective_rate_pct}% · 국내 생산 없음으로 제외된 수입투입 비중 ${res.excluded_share_pct}%${res.excluded_items.length ? ' (' + res.excluded_items.join(', ') + ')' : ''} · 항등식 검증 ${res.identity_ok ? '통과' : '실패'} (전후 ΔV+ΔM=ΔY)`;
   $('sub-kpis').innerHTML = `
     <div class="kpi-box">
       <div class="kpi-k">생산유발계수 변화</div>
       <div class="kpi-v">${fmtNum(b.prod_mult, 4)} → <span style="color:#1d4ed8;">${fmtNum(a.prod_mult, 4)}</span></div>
-      <div class="kpi-u">+${fmtNum(d.prod_mult, 4)} (1조원당 +${fmtNum(d.prod_gain, 0)} 백만원)</div>
+      <div class="kpi-u">${signed(d.prod_mult, 4)} (1조원당 ${signed(d.prod_gain, 0)} 백만원)</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">부가가치유발계수 변화</div>
       <div class="kpi-v">${fmtNum(b.va_mult, 4)} → <span style="color:#15803d;">${fmtNum(a.va_mult, 4)}</span></div>
-      <div class="kpi-u">국내 부가가치 +${fmtNum(d.va_gain, 0)} 백만원 추가</div>
+      <div class="kpi-u">국내 부가가치 변화 ${signed(d.va_gain, 0)} 백만원</div>
     </div>
     <div class="kpi-box">
-      <div class="kpi-k">수입유발계수 감소</div>
+      <div class="kpi-k">수입유발계수 변화</div>
       <div class="kpi-v">${fmtNum(b.imp_mult, 4)} → <span style="color:#ea580c;">${fmtNum(a.imp_mult, 4)}</span></div>
-      <div class="kpi-u">해외 수입 누출 ${fmtNum(d.imp_mult, 4)} 축소</div>
+      <div class="kpi-u">해외 수입 누출 변화 ${signed(d.imp_mult, 4)}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">수입 절감액 (1조원 기준)</div>
-      <div class="kpi-v" style="color:#15803d;">-${fmtNum(d.imp_saving, 0)}</div>
-      <div class="kpi-u">백만원 (무역수지 개선 효과)</div>
+      <div class="kpi-v" style="color:#15803d;">${signed(d.imp_saving, 0)}</div>
+      <div class="kpi-u">백만원 (수출·기타 조건 일정 시)</div>
     </div>
   `;
 
@@ -616,17 +702,21 @@ function renderImportSub(res) {
 
 /* TAB 3: FX & Price Shock */
 async function runPriceShock() {
-  if (!state.dataset) return;
+  if (!state.dataset || !state.ready || state.loading) return;
+  const current = ticket('price');
+  state.lastPriceResult = null; $('price-result').classList.add('hidden');
   const pct = Number($('price-shock-pct').value);
-  if (!Number.isFinite(pct) || pct === 0) {
-    alert('0이 아닌 변동률(%)을 입력해 주세요.');
+  if ($('price-shock-pct').value.trim() === '' || !Number.isFinite(pct) || pct < -100 || pct > 1e6) {
+    $('price-note').textContent = '변동률은 -100% 이상, 1,000,000% 이하로 입력해 주세요.';
     return;
   }
+  $('price-note').textContent = '계산 중...';
   const targetCode = state.priceMode === 'single_item' ? $('price-item-select').value : '';
   try {
     setStatus('가격모형 계산 중...', 'loading');
     const res = await callWorker('price_shock', { mode: state.priceMode, shockPct: pct, targetCode });
-    state.lastPriceResult = res;
+    if (!current()) return;
+    state.lastPriceResult = res; $('price-note').textContent = '';
     renderPriceResult(res);
 
     const mx = res.summary.max_sector;
@@ -634,19 +724,20 @@ async function runPriceShock() {
       setTutor(
         'alert',
         '환율·물가 파급 해설',
-        `<strong>${escHtml(res.scenario_label)}</strong>이 발생하면 수입 원재료를 직접 쓰는 비용뿐 아니라, 그 제품을 사 쓰는 다른 산업의 원가까지 연쇄적으로 올라 전 산업 평균 생산자물가가 <strong>+${fmtNum(res.summary.mean_pct, 2)}%</strong> 상승해요. 가장 민감한 <strong>${escHtml(mx ? mx.name : '-')}</strong>은 직접 원가(+${fmtNum(mx ? mx.direct_pct : 0, 2)}%)와 간접 파급(+${fmtNum(mx ? mx.indirect_pct : 0, 2)}%)이 합쳐져 총 <strong>+${fmtNum(mx ? mx.total_pct : 0, 2)}%</strong>의 상승 압력을 받습니다.`
+        `<strong>${escHtml(res.scenario_label)}</strong>이 발생하면 수입 원재료를 직접 쓰는 비용뿐 아니라, 그 제품을 사 쓰는 다른 산업의 원가까지 연쇄적으로 올라 국내 생산 산업의 단순평균 물가가 <strong>+${fmtNum(res.summary.mean_pct, 2)}%</strong> 상승해요. 가장 민감한 <strong>${escHtml(mx ? mx.name : '-')}</strong>은 직접 원가(+${fmtNum(mx ? mx.direct_pct : 0, 2)}%)와 간접 파급(+${fmtNum(mx ? mx.indirect_pct : 0, 2)}%)이 합쳐져 총 <strong>+${fmtNum(mx ? mx.total_pct : 0, 2)}%</strong>의 상승 압력을 받습니다.`
       );
-    } else {
+    } else if (pct < 0) {
       setTutor(
         'insight',
         '환율·물가 파급 해설',
-        `<strong>${escHtml(res.scenario_label)}</strong> 시 수입 원재료 부담이 연쇄적으로 줄어들어 전 산업 평균 생산자물가가 <strong>${fmtNum(res.summary.mean_pct, 2)}%</strong> 낮아집니다. 수입 비중이 큰 <strong>${escHtml(mx ? mx.name : '-')}</strong>에서 원가 하락 폭(<strong>${fmtNum(mx ? mx.total_pct : 0, 2)}%</strong>)이 가장 크게 나타나요.`
+        `<strong>${escHtml(res.scenario_label)}</strong> 시 수입 원재료 부담이 연쇄적으로 줄어들어 국내 생산 산업의 단순평균 물가가 <strong>${fmtNum(res.summary.mean_pct, 2)}%</strong> 낮아집니다. 수입 비중이 큰 <strong>${escHtml(mx ? mx.name : '-')}</strong>에서 원가 하락 폭(<strong>${fmtNum(mx ? mx.total_pct : 0, 2)}%</strong>)이 가장 크게 나타나요.`
       );
     }
+    if (pct === 0) setTutor('guide','환율·물가 파급 해설','가격 충격이 0%이므로 모든 파급 효과가 0입니다.');
     setStatus(`${state.dataset.label} 완료`, 'ready');
   } catch (err) {
-    setStatus('계산 오류', 'error');
-    alert(err.message);
+    if (!current()) return;
+    setStatus('계산 오류', 'error'); $('price-note').textContent = err.message;
   }
 }
 
@@ -657,9 +748,9 @@ function renderPriceResult(res) {
 
   $('price-kpis').innerHTML = `
     <div class="kpi-box">
-      <div class="kpi-k">전 산업 평균 물가 변동</div>
-      <div class="kpi-v" style="color:#ea580c;">${s.mean_pct >= 0 ? '+' : ''}${fmtNum(s.mean_pct, 2)}%</div>
-      <div class="kpi-u">생산자물가 변동 압력</div>
+      <div class="kpi-k">총산출 가중평균 물가변동</div>
+      <div class="kpi-v" style="color:#ea580c;">${s.weighted_mean_pct >= 0 ? '+' : ''}${fmtNum(s.weighted_mean_pct, 2)}%</div>
+      <div class="kpi-u">단순평균 ${s.mean_pct >= 0 ? '+' : ''}${fmtNum(s.mean_pct, 2)}% · 전가율 100% 가정</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-k">최고 민감 산업</div>
@@ -678,7 +769,7 @@ function renderPriceResult(res) {
     </div>
   `;
 
-  $('price-scenario-note').textContent = `물가 영향 상위 20개 산업 · 총 변동률(%) = 직접 원가(%) + 간접 파급(%)`;
+  $('price-scenario-note').textContent = `국내 생산 산업 ${s.domestic_sector_count}개 중 상위 20개 · 총 변동률(%) = 직접 원가(%) + 간접 파급(%) · 민감도는 절댓값 기준`;
 
   const top = res.top_items || [];
   const maxAbs = Math.max(...top.map((x) => Math.abs(x.total_pct)), 0.1);
@@ -714,7 +805,7 @@ function exportPriceCsv() {
   if (!state.lastPriceResult) return;
   const rows = [['코드', '산업명', '총물가변동(%)', '직접원가(%)', '간접파급(%)', '수입유발계수']];
   for (const it of state.lastPriceResult.all_items) {
-    rows.push([it.code, `"${String(it.name).replace(/"/g, '""')}"`, it.total_pct, it.direct_pct, it.indirect_pct, it.imp_mult]);
+    rows.push([it.code, it.name, it.total_pct, it.direct_pct, it.indirect_pct, it.imp_mult]);
   }
   downloadCsv(rows, 'io-2023-price-shock.csv');
 }
@@ -759,7 +850,8 @@ function renderFinalDemand(d) {
 
 /* TAB 4: Sheets & Linkage */
 async function loadSheetPreview() {
-  if (!state.dataset) return;
+  if (!state.dataset || !state.ready || state.loading) return;
+  const current = ticket('sheet');
   const sheetName = $('sheet-select').value;
   try {
     const res = await callWorker('sheet_preview', {
@@ -767,11 +859,15 @@ async function loadSheetPreview() {
       rowQuery: $('row-search').value,
       colQuery: $('col-search').value,
       maxRows: 60,
-      maxCols: 16,
+      maxCols: 16, rowOffset: state.rowOffset, colOffset: state.colOffset,
     });
+    if (!current()) return;
+    state.rowOffset = res.row_offset; state.colOffset = res.col_offset;
+    $('sheet-row-prev').disabled = res.row_offset === 0; $('sheet-row-next').disabled = res.row_offset + res.rows.length >= res.matched_rows;
+    $('sheet-col-prev').disabled = res.col_offset === 0; $('sheet-col-next').disabled = res.col_offset + res.headers.length >= res.matched_cols;
     $('sheet-unit-badge').textContent = `${res.unit}`;
     $('sheet-info-line').textContent =
-      `${res.title} · 일치 ${res.matched_rows}행 × ${res.matched_cols}열 (최대 ${res.rows.length}×${res.headers.length} 표시)`;
+      `${res.title} · 일치 ${res.matched_rows}행 × ${res.matched_cols}열 (행 ${res.rows.length ? res.row_offset+1 : 0}–${res.row_offset+res.rows.length}, 열 ${res.headers.length ? res.col_offset+1 : 0}–${res.col_offset+res.headers.length} 표시)`;
 
     const digits = res.sheet_name.includes('계수') ? 4 : 0;
     let html = '<thead><tr><th>코드</th><th>산업/항목명</th>';
@@ -787,15 +883,18 @@ async function loadSheetPreview() {
     html += '</tbody>';
     $('sheet-table').innerHTML = html;
   } catch (err) {
-    alert(err.message);
+    if (current()) { $('sheet-table').innerHTML = ''; $('sheet-info-line').textContent = err.message; }
   }
 }
 
 async function ensureLinkageLoaded() {
-  if (state.linkageData || !state.dataset) return;
+  if (state.linkageData || !state.dataset || !state.ready || state.loading) return;
+  const current = ticket('linkage');
   try {
     setStatus('연쇄효과 계산 중...', 'loading');
-    state.linkageData = await callWorker('linkage');
+    const data = await callWorker('linkage');
+    if (!current()) return;
+    state.linkageData = data;
     renderLinkageScatter(state.linkageData.items);
     renderLinkageTable();
     const qc = state.linkageData.quad_counts;
@@ -806,6 +905,7 @@ async function ensureLinkageLoaded() {
     );
     setStatus(`${state.dataset.label} 준비`, 'ready');
   } catch (err) {
+    if (!current()) return;
     setStatus('오류', 'error');
     alert(err.message);
   }
@@ -862,10 +962,14 @@ function renderLinkageTable() {
       </tr>
     </thead><tbody>`;
 
-  items.slice(0, 120).forEach((it, idx) => {
+  state.linkagePage = Math.max(0, Math.min(state.linkagePage, Math.ceil(items.length/120)-1));
+  const offset = state.linkagePage * 120;
+  $('linkage-page-note').textContent = `${items.length}개 중 ${items.length ? offset+1 : 0}–${Math.min(offset+120, items.length)} 표시`;
+  $('linkage-prev').disabled = offset === 0; $('linkage-next').disabled = offset+120 >= items.length;
+  items.slice(offset, offset+120).forEach((it, idx) => {
     html += `
       <tr>
-        <td class="num">${idx + 1}</td>
+        <td class="num">${offset + idx + 1}</td>
         <td class="code-cell">${escHtml(it.code)}</td>
         <td>${escHtml(it.name)}</td>
         <td><span class="qtag q-${it.quadrant}">${it.quadrant}</span></td>
@@ -897,7 +1001,8 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('btn-load-excel').addEventListener('click', loadSelectedExcel);
-  $('btn-quick-start').addEventListener('click', loadSelectedExcel);
+  $('btn-quick-start').addEventListener('click', () => { document.querySelector('#dataset-seg .seg-btn').click(); loadSelectedExcel(); });
+  $('btn-retry-engine').addEventListener('click', initWorker);
   $('local-file-input').addEventListener('change', (e) => loadLocalExcel(e.target.files[0]));
 
   // Main Tabs
@@ -913,6 +1018,7 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (target === 'tab-price') {
         if (!state.lastPriceResult) runPriceShock();
       } else if (target === 'tab-explore') {
+        if ($('ex-linkage').classList.contains('active')) ensureLinkageLoaded();
         setTutor('guide', '원본 시트 탐색 안내', '투입산출표의 <strong>행(가로)</strong>은 “어디로 팔려 나갔는가(수요)”, <strong>열(세로)</strong>은 “무엇을 사서 만들었는가(투입)”를 뜻해요. 검색창에 산업명이나 코드를 입력하면 원하는 행·열만 골라 볼 수 있습니다.');
       }
     });
@@ -958,6 +1064,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Shock simulator
   $('btn-run-shock').addEventListener('click', () => runShockSim(true));
   $('btn-add-shock').addEventListener('click', addCurrentShock);
+  $('shock-amount').addEventListener('input', () => { if (!state.shocks.length) { clearShockResult(); $('shock-note').textContent = '입력 변경 · 다시 계산해 주세요.'; } });
   $('shock-amount').addEventListener('keydown', (e) => { if (e.key === 'Enter') runShockSim(true); });
   document.querySelectorAll('.chip-btn[data-amt]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -978,6 +1085,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Import Substitution
   $('sub-rate-slider').addEventListener('input', (e) => {
     $('sub-rate-label').textContent = `${e.target.value}%`;
+    invalidate('sub'); $('sub-result').classList.add('hidden'); $('sub-note').textContent = '국산화율 변경 · 다시 계산해 주세요.';
   });
   $('btn-run-sub').addEventListener('click', runImportSub);
 
@@ -987,9 +1095,13 @@ document.addEventListener('DOMContentLoaded', () => {
       document.querySelectorAll('#price-mode-seg .seg-btn').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
       state.priceMode = b.dataset.mode;
+      clearPriceResult();
       $('price-item-select').classList.toggle('hidden', state.priceMode !== 'single_item');
     });
   });
+  function clearPriceResult() { invalidate('price'); state.lastPriceResult = null; $('price-result').classList.add('hidden'); $('price-note').textContent = '입력 변경 · 다시 계산해 주세요.'; }
+  $('price-shock-pct').addEventListener('input', clearPriceResult);
+  $('price-item-select').addEventListener('change', clearPriceResult);
   $('btn-run-price').addEventListener('click', runPriceShock);
   document.querySelectorAll('.price-preset').forEach((b) => {
     b.addEventListener('click', () => {
@@ -999,6 +1111,38 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('btn-export-price-csv').addEventListener('click', exportPriceCsv);
 
+  // v7: Tutor collapse toggle
+  $('btn-toggle-tutor')?.addEventListener('click', () => {
+    const card = document.querySelector('.tutor-card');
+    if (!card) return;
+    const collapsed = card.classList.toggle('collapsed');
+    $('btn-toggle-tutor').textContent = collapsed ? '해설 펴기' : '해설 접기';
+  });
+
+  // v7: Tab 2 & Tab 4 CSV export
+  $('btn-export-sub-csv')?.addEventListener('click', () => {
+    const r = state.lastSubResult;
+    if (!r) return;
+    const rows = [
+      ['구분', '코드', '산업/품목명', '금액(백만원)'],
+      ['요약', r.sector.code, r.sector.name + ' (생산증가)', r.diff.prod_gain],
+      ['요약', r.sector.code, r.sector.name + ' (부가가치증가)', r.diff.va_gain],
+      ['요약', r.sector.code, r.sector.name + ' (수입절감)', r.diff.imp_saving],
+    ];
+    (r.top_prod_gains || []).forEach((x) => rows.push(['국내생산증가', x.code, x.name, x.gain]));
+    (r.top_imp_savings || []).forEach((x) => rows.push(['해외수입절감', x.code, x.name, x.saving]));
+    downloadCsv(rows, 'io-2023-import-substitution.csv');
+  });
+
+  $('btn-export-linkage-csv')?.addEventListener('click', () => {
+    if (!state.linkageData) return;
+    const rows = [['코드', '산업명', '유형', '수입유발계수', '영향력계수', '감응도계수', '생산유발계수', '부가가치유발계수']];
+    for (const it of state.linkageData.items) {
+      rows.push([it.code, it.name, it.quadrant, it.imp_mult, it.power, it.sensitivity, it.prod_mult, it.va_mult]);
+    }
+    downloadCsv(rows, 'io-2023-linkage-ranking.csv');
+  });
+
   // Final demand toggle
   $('chk-fd-total').addEventListener('change', (e) => {
     $('fd-total-wrap').classList.toggle('hidden', !e.target.checked);
@@ -1006,10 +1150,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Tab 4 sheet search
   const triggerSheet = () => {
-    clearTimeout(state.sheetTimer);
+    clearTimeout(state.sheetTimer); invalidate('sheet'); state.rowOffset = state.colOffset = 0;
+    $('sheet-table').innerHTML = '';
     state.sheetTimer = setTimeout(loadSheetPreview, 180);
   };
-  $('sheet-select').addEventListener('change', loadSheetPreview);
+  $('sheet-select').addEventListener('change', triggerSheet);
+  for (const [id,key,delta] of [['sheet-row-prev','rowOffset',-60],['sheet-row-next','rowOffset',60],['sheet-col-prev','colOffset',-16],['sheet-col-next','colOffset',16]]) {
+    $(id).addEventListener('click', () => { clearTimeout(state.sheetTimer); state[key] = Math.max(0,state[key]+delta); loadSheetPreview(); });
+  }
   $('row-search').addEventListener('input', triggerSheet);
   $('col-search').addEventListener('input', triggerSheet);
 
@@ -1018,10 +1166,12 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#quad-filter-seg .seg-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
-      state.quadFilter = btn.dataset.q;
+      state.quadFilter = btn.dataset.q; state.linkagePage = 0;
       renderLinkageTable();
     });
   });
-  $('linkage-search').addEventListener('input', renderLinkageTable);
-  $('linkage-sort').addEventListener('change', renderLinkageTable);
+  $('linkage-search').addEventListener('input', () => { state.linkagePage=0; renderLinkageTable(); });
+  $('linkage-sort').addEventListener('change', () => { state.linkagePage=0; renderLinkageTable(); });
+  $('linkage-prev').addEventListener('click', () => { state.linkagePage--; renderLinkageTable(); });
+  $('linkage-next').addEventListener('click', () => { state.linkagePage++; renderLinkageTable(); });
 });

@@ -28,8 +28,8 @@ def _to_float(val) -> float:
         return float(val)
     try:
         return float(str(val).replace(',', '').strip())
-    except ValueError:
-        return 0.0
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f'숫자 셀에 유효하지 않은 값이 있습니다: {val!r}') from exc
 
 
 class FastXlsx:
@@ -37,6 +37,8 @@ class FastXlsx:
 
     def __init__(self, raw_bytes: bytes):
         self.zf = zipfile.ZipFile(io.BytesIO(raw_bytes), 'r')
+        if sum(x.file_size for x in self.zf.infolist()) > 300_000_000:
+            raise ValueError('압축 해제 데이터가 너무 큽니다.')
         self.shared_strings = self._load_shared_strings()
         self.sheet_map = self._load_sheet_map()
         self.sheetnames = list(self.sheet_map.keys())
@@ -102,6 +104,8 @@ class FastXlsx:
                 tag = elem.tag
                 if tag.endswith('}row') or tag == 'row':
                     r_idx = int(elem.attrib.get('r', max_row + 1)) - 1
+                    if not 0 <= r_idx < 2000:
+                        raise ValueError('지원 범위를 벗어난 시트 행입니다.')
                     if r_idx + 1 > max_row:
                         max_row = r_idx + 1
                     row_vals = {}
@@ -114,6 +118,8 @@ class FastXlsx:
                         if not m:
                             continue
                         c_idx = _col_letters_to_idx(m.group(1))
+                        if c_idx >= 2000:
+                            raise ValueError('지원 범위를 벗어난 시트 열입니다.')
                         if c_idx + 1 > max_col:
                             max_col = c_idx + 1
                         ctype = c.attrib.get('t', '')
@@ -200,7 +206,10 @@ class IOAnalyzer:
         self._matrices_ready = False
         self._tech_ready = False
 
-        main_sheet = self.wb.sheetnames[0]
+        missing = set(SHEET_UNIT_META) - set(self.wb.sheetnames)
+        if missing:
+            raise ValueError('필수 시트 누락: ' + ', '.join(sorted(missing)))
+        main_sheet = 'A표_총거래표(생산자)'
         parsed = self._parse_sheet(main_sheet)
 
         sectors = []
@@ -212,6 +221,7 @@ class IOAnalyzer:
         self.sectors = sectors
         self.sector_index = {s['code']: s['idx'] for s in sectors}
 
+        self._validate_workbook()
         return {
             'label': label,
             'sheetnames': self.wb.sheetnames,
@@ -222,6 +232,46 @@ class IOAnalyzer:
             'price_basis': parsed['price_basis'],
             'unit': parsed['unit'],
         }
+
+    def _validate_workbook(self):
+        codes = list(self.sector_index)
+        n = len(self.sectors)
+        if n not in (33, 83, 165, 380) or len(codes) != n or any(not s['name'] for s in self.sectors):
+            raise ValueError('산업 분류 또는 코드가 올바르지 않습니다 (33/83/165/380개 지원).')
+        fd_cols = None
+        for name in SHEET_UNIT_META:
+            p = self._parse_sheet(name)
+            rows, cols = p['row_codes'], p['col_codes']
+            a = np.asarray(p['data'], dtype=float)
+            if rows[:n] != codes or a.shape != (len(rows), len(cols)) or not np.isfinite(a).all():
+                raise ValueError(f'{name}: 산업 행 코드, 행렬 크기 또는 숫자가 올바르지 않습니다.')
+            if name.startswith('최종수요 항목별'):
+                if fd_cols is None:
+                    fd_cols = cols
+                if cols != fd_cols or len(cols) != 8 or not {'9819','9812','9811'} <= set(rows):
+                    raise ValueError(f'{name}: 최종수요 항목 배열 또는 합계 행 오류')
+            elif cols[:n] != codes:
+                raise ValueError(f'{name}: 산업 열 코드가 일치하지 않습니다.')
+            if name.startswith('A표_'):
+                if not {'9590'} <= set(rows) or not {'9090','9190'} <= set(cols):
+                    raise ValueError(f'{name}: 거래표 요약 행/열 누락')
+        t = self._parse_sheet('A표_총거래표(생산자)')
+        if not {'9690','9790'} <= set(t['row_codes']):
+            raise ValueError('총거래표 산출액/부가가치 행 누락')
+        self._ensure_tech_matrices()
+        active = self.active_output
+        if not active.any() or np.any(self.output_vec < 0):
+            raise ValueError('총산출액이 올바르지 않습니다.')
+        if not np.allclose((self.Ad + self.Am).sum(axis=0)[active] + self.va_vec[active], 1, atol=1e-6, rtol=0):
+            raise ValueError('투입계수와 부가가치계수의 합이 1이 아닙니다.')
+        if not np.allclose((np.eye(n)-self.Ad) @ self.B_prod, np.eye(n), atol=1e-6, rtol=0):
+            raise ValueError('생산유발계수와 국산투입계수가 일치하지 않습니다.')
+        if not np.allclose(self.B_va, self.va_vec[:,None]*self.B_prod, atol=1e-6, rtol=0) or not np.allclose(self.B_imp, self.Am @ self.B_prod, atol=1e-6, rtol=0):
+            raise ValueError('부가가치/수입유발계수가 투입계수와 일치하지 않습니다.')
+        if not np.allclose(self.Ad[~active,:], 0, atol=1e-8, rtol=0):
+            raise ValueError('국내 생산이 없는 품목에 국산 중간투입이 기록되어 있습니다.')
+        for sector, ok in zip(self.sectors, active):
+            sector['domestic_available'] = bool(ok)
 
     def _parse_sheet(self, sheet_name: str):
         if sheet_name in self._parsed_sheets:
@@ -330,11 +380,25 @@ class IOAnalyzer:
         out_idx = tot_sheet['row_codes'].index('9790')
         va_vals = np.array(tot_sheet['data'][va_idx][:n], dtype=np.float64)
         out_vals = np.array(tot_sheet['data'][out_idx][:n], dtype=np.float64)
+        self.output_vec = out_vals
+        self.active_output = out_vals > 0
         self.va_vec = np.divide(va_vals, out_vals, out=np.zeros_like(va_vals), where=out_vals > 0)
+
+        def _coef_vec(rcode):
+            if rcode in tot_sheet['row_codes']:
+                ri = tot_sheet['row_codes'].index(rcode)
+                vals = np.array(tot_sheet['data'][ri][:n], dtype=np.float64)
+                return np.divide(vals, out_vals, out=np.zeros_like(vals), where=out_vals > 0)
+            return np.zeros(n, dtype=np.float64)
+
+        self.wage_vec = _coef_vec('9610')    # 피용자보수 (임금)
+        self.profit_vec = _coef_vec('9621')  # 영업잉여 (기업이윤)
+        self.depr_vec = _coef_vec('9622')    # 고정자본소모
+        self.tax_vec = _coef_vec('9630')     # 생산세(보조금공제)
         self._tech_ready = True
 
     def get_sheet_preview(self, sheet_name: str, row_query: str = '', col_query: str = '',
-                          max_rows: int = 60, max_cols: int = 16):
+                          max_rows: int = 60, max_cols: int = 16, row_offset: int = 0, col_offset: int = 0):
         p = self._parse_sheet(sheet_name)
         rq = row_query.strip().lower()
         cq = col_query.strip().lower()
@@ -348,8 +412,12 @@ class IOAnalyzer:
             if not cq or cq in cc.lower() or cq in cn.lower()
         ]
 
-        shown_rows = matched_rows[:max_rows]
-        shown_cols = matched_cols[:max_cols]
+        max_rows = max(1, min(100, max_rows))
+        max_cols = max(1, min(40, max_cols))
+        row_offset = min(max(0, row_offset), max(0, (len(matched_rows)-1)//max_rows*max_rows))
+        col_offset = min(max(0, col_offset), max(0, (len(matched_cols)-1)//max_cols*max_cols))
+        shown_rows = matched_rows[row_offset:row_offset+max_rows]
+        shown_cols = matched_cols[col_offset:col_offset+max_cols]
 
         headers = [{'code': p['col_codes'][j], 'name': p['col_names'][j]} for j in shown_cols]
         rows = []
@@ -371,6 +439,7 @@ class IOAnalyzer:
             'unit_desc': p['unit_desc'],
             'total_rows': len(p['row_codes']),
             'total_cols': len(p['col_codes']),
+            'row_offset': row_offset, 'col_offset': col_offset,
             'matched_rows': len(matched_rows),
             'matched_cols': len(matched_cols),
             'headers': headers,
@@ -487,11 +556,11 @@ class IOAnalyzer:
                 'va_rate_pct': round(va_rate, 2),
                 'inter_rate_pct': round(inter_rate, 2),
                 'imp_dep_rate_pct': round(imp_dep_rate, 2),
-                'prod_multiplier': round(float(self.prod_col_sum[idx]), 4),
-                'va_multiplier': round(va_mult, 4),
-                'imp_multiplier': round(imp_mult, 4),
-                'dom_retain_pct': round(va_mult * 100.0, 2),
-                'imp_leak_pct': round(imp_mult * 100.0, 2),
+                'prod_multiplier': round(float(self.prod_col_sum[idx]), 4) if total_output > 0 else None,
+                'va_multiplier': round(va_mult, 4) if total_output > 0 else None,
+                'imp_multiplier': round(imp_mult, 4) if total_output > 0 else None,
+                'dom_retain_pct': round(va_mult * 100.0, 2) if total_output > 0 else None,
+                'imp_leak_pct': round(imp_mult * 100.0, 2) if total_output > 0 else None,
                 'power_dispersion': round(float(self.power_disp[idx]), 4),
                 'sensitivity_dispersion': round(float(self.sens_disp[idx]), 4),
             },
@@ -502,26 +571,32 @@ class IOAnalyzer:
         }
 
     def run_shock_simulation(self, shocks: list):
-        self._ensure_matrices()
+        self._ensure_tech_matrices()
         n = len(self.sectors)
         dy = np.zeros(n, dtype=np.float64)
         applied = []
 
+        if not isinstance(shocks, list) or not shocks:
+            raise ValueError('수요충격을 입력해 주세요.')
         for item in shocks:
             code = item.get('code', '')
-            amt = _to_float(item.get('amount', 0))
-            if code in self.sector_index and amt != 0.0:
-                idx = self.sector_index[code]
-                dy[idx] += amt
-                applied.append({
-                    'code': code,
-                    'name': self.sectors[idx]['name'],
-                    'amount': round(amt, 2),
-                })
-
+            amt = float(item.get('amount', 0))
+            if code not in self.sector_index or not np.isfinite(amt) or abs(amt) > 1e15:
+                raise ValueError('유효한 산업 코드와 충격 금액(절댓값 10^15 백만원 이하)을 입력해 주세요.')
+            idx = self.sector_index[code]
+            if amt != 0 and not self.active_output[idx]:
+                raise ValueError(f'{self.sectors[idx]["name"]}: 국내 생산이 없어 국산품 수요충격을 적용할 수 없습니다.')
+            dy[idx] += amt
+        if not np.any(dy != 0):
+            raise ValueError('유효한 순수요 충격이 없습니다.')
+        for idx in np.flatnonzero(dy):
+            applied.append({'code': self.sectors[idx]['code'], 'name': self.sectors[idx]['name'], 'amount': float(dy[idx])})
         total_shock = float(np.sum(dy))
-        if total_shock == 0.0:
-            raise ValueError('최종수요 충격 금액 합계가 0입니다.')
+        scale = float(np.abs(dy).sum())
+        mixed = bool(np.any(dy > 0) and np.any(dy < 0))
+        net_zero = abs(total_shock) <= 1e-12 * scale
+        def ratio(value, factor=1, digits=4):
+            return None if net_zero else round(value / total_shock * factor, digits)
 
         dx = self.B_prod @ dy
         dv = self.B_va @ dy
@@ -530,6 +605,11 @@ class IOAnalyzer:
         total_prod = float(np.sum(dx))
         total_va = float(np.sum(dv))
         total_imp = float(np.sum(dm))
+
+        total_wage = float(np.sum(self.wage_vec * dx))
+        total_profit = float(np.sum(self.profit_vec * dx))
+        total_depr = float(np.sum(self.depr_vec * dx))
+        total_tax = float(np.sum(self.tax_vec * dx))
 
         all_effects = []
         for i in range(n):
@@ -542,8 +622,8 @@ class IOAnalyzer:
                     'indirect_effect': round(float(dx[i] - dy[i]), 2),
                     'va_effect': round(float(dv[i]), 2),
                     'imp_effect': round(float(dm[i]), 2),
-                    'prod_share_pct': round(float(dx[i] / total_prod * 100.0) if total_prod != 0 else 0.0, 2),
-                    'imp_share_pct': round(float(dm[i] / total_imp * 100.0) if total_imp != 0 else 0.0, 2),
+                    'prod_share_pct': None if mixed or abs(total_prod) <= 1e-12*scale else round(float(dx[i] / total_prod * 100.0), 2),
+                    'imp_share_pct': None if mixed or abs(total_imp) <= 1e-12*scale else round(float(dm[i] / total_imp * 100.0), 2),
                 })
 
         top_prod = sorted(all_effects, key=lambda x: abs(x['prod_effect']), reverse=True)[:15]
@@ -563,11 +643,24 @@ class IOAnalyzer:
                 'total_va': round(total_va, 2),
                 'total_imp': round(total_imp, 2),
                 'va_plus_imp': round(total_va + total_imp, 2),
-                'prod_multiplier': round(total_prod / total_shock, 4),
-                'va_multiplier': round(total_va / total_shock, 4),
-                'imp_multiplier': round(total_imp / total_shock, 4),
-                'dom_retain_pct': round(total_va / total_shock * 100.0, 2),
-                'imp_leak_pct': round(total_imp / total_shock * 100.0, 2),
+                'prod_multiplier': ratio(total_prod),
+                'va_multiplier': ratio(total_va),
+                'imp_multiplier': ratio(total_imp),
+                'dom_retain_pct': None if mixed else ratio(total_va, 100, 2),
+                'imp_leak_pct': None if mixed else ratio(total_imp, 100, 2),
+                'mixed': mixed, 'net_zero': net_zero,
+                'identity_error': float(total_va + total_imp - total_shock),
+                'identity_ok': bool(abs(total_va + total_imp - total_shock) <= max(1e-6, scale*1e-8)),
+                'va_breakdown': {
+                    'wage': round(total_wage, 2),
+                    'profit': round(total_profit, 2),
+                    'depr': round(total_depr, 2),
+                    'tax': round(total_tax, 2),
+                    'wage_share_pct': None if abs(total_va) <= 1e-9 else round(total_wage / total_va * 100.0, 1),
+                    'profit_share_pct': None if abs(total_va) <= 1e-9 else round(total_profit / total_va * 100.0, 1),
+                    'depr_share_pct': None if abs(total_va) <= 1e-9 else round(total_depr / total_va * 100.0, 1),
+                    'tax_share_pct': None if abs(total_va) <= 1e-9 else round(total_tax / total_va * 100.0, 1),
+                },
             },
             'top_effects': top_prod,
             'top_imp_effects': top_imp,
@@ -586,12 +679,19 @@ class IOAnalyzer:
 
         idx = self.sector_index[sector_code]
         n = len(self.sectors)
-        r = max(0.0, min(100.0, float(sub_rate_pct))) / 100.0
+        r = float(sub_rate_pct) / 100.0
         amt = float(demand_amount)
+        if not self.active_output[idx]:
+            raise ValueError('국내 생산이 없는 산업은 기존 생산구조를 이용한 국산화 실험 대상이 아닙니다.')
+        if not np.isfinite(r) or not 0 <= r <= 1 or not np.isfinite(amt) or not 0 < amt <= 1e15:
+            raise ValueError('국산화율(0~100%) 및 양의 최종수요 금액을 확인해 주세요.')
 
         Ad_new = self.Ad.copy()
         Am_new = self.Am.copy()
-        delta = Am_new[:, idx] * r
+        eligible = self.active_output & (Am_new[:, idx] > 0)
+        delta = np.where(eligible, Am_new[:, idx] * r, 0.0)
+        excluded = np.where(~self.active_output, np.maximum(Am_new[:,idx], 0), 0.0)
+        positive_import = float(np.maximum(Am_new[:,idx], 0).sum())
         Ad_new[:, idx] += delta
         Am_new[:, idx] -= delta
 
@@ -608,6 +708,10 @@ class IOAnalyzer:
         b_prod_new = float(B_new[:, idx].sum())
         b_va_new = float(V_new[:, idx].sum())
         b_imp_new = float(M_new[:, idx].sum())
+        before_error = b_va_old + b_imp_old - 1
+        after_error = b_va_new + b_imp_new - 1
+        if max(abs(before_error), abs(after_error)) > 1e-6:
+            raise ValueError('국산화 전후 부가가치·수입 항등식이 성립하지 않습니다.')
 
         # Industry-level production gains & import savings for demand_amount
         dx_gain = (B_new[:, idx] - self.B_prod[:, idx]) * amt
@@ -635,6 +739,10 @@ class IOAnalyzer:
         return {
             'sector': self.sectors[idx],
             'sub_rate_pct': round(r * 100.0, 1),
+            'effective_rate_pct': round(float(delta.sum()) / positive_import * 100, 3) if positive_import else 0,
+            'excluded_share_pct': round(float(excluded.sum()) / positive_import * 100, 3) if positive_import else 0,
+            'excluded_items': [self.sectors[i]['name'] for i in np.flatnonzero(excluded)],
+            'identity_before_error': before_error, 'identity_after_error': after_error, 'identity_ok': True,
             'demand_amount': round(amt, 1),
             'before': {
                 'prod_mult': round(b_prod_old, 4),
@@ -673,6 +781,8 @@ class IOAnalyzer:
         self._ensure_tech_matrices()
         n = len(self.sectors)
         pct = float(shock_pct)
+        if mode not in ('fx_all', 'single_item') or not np.isfinite(pct) or not -100 <= pct <= 1e6:
+            raise ValueError('가격 충격 모드와 변동률(-100~1,000,000%)을 확인해 주세요.')
         dpm = np.zeros(n, dtype=np.float64)
 
         if mode == 'fx_all':
@@ -691,6 +801,8 @@ class IOAnalyzer:
 
         items = []
         for i in range(n):
+            if not self.active_output[i]:
+                continue
             items.append({
                 'code': self.sectors[i]['code'],
                 'name': self.sectors[i]['name'],
@@ -700,16 +812,18 @@ class IOAnalyzer:
                 'imp_mult': round(float(self.imp_col_sum[i]), 4),
             })
 
-        items.sort(key=lambda x: abs(x['total_pct']), reverse=True)
+        items.sort(key=lambda x: abs(total_dp[self.sector_index[x['code']]]), reverse=True)
 
         return {
             'scenario_label': scenario_label,
             'mode': mode,
             'shock_pct': pct,
             'summary': {
-                'mean_pct': round(float(np.mean(total_dp)), 3),
+                'weighted_mean_pct': round(float(np.sum(total_dp[self.active_output] * self.output_vec[self.active_output]) / np.sum(self.output_vec[self.active_output])), 3) if np.sum(self.output_vec[self.active_output]) > 0 else 0.0,
+                'mean_pct': round(float(np.mean(total_dp[self.active_output])), 3),
+                'domestic_sector_count': int(self.active_output.sum()),
                 'max_sector': items[0] if items else None,
-                'min_sector': min(items, key=lambda x: x['total_pct']) if items else None,
+                'min_sector': min(items, key=lambda x: abs(total_dp[self.sector_index[x['code']]])) if items else None,
             },
             'top_items': items[:20],
             'all_items': items,
@@ -793,32 +907,37 @@ ANALYZER = IOAnalyzer()
 
 
 def load_excel(raw_bytes, label=''):
-    return json.dumps(ANALYZER.load_workbook_bytes(bytes(raw_bytes), label), ensure_ascii=False)
+    global ANALYZER
+    candidate = IOAnalyzer()
+    info = candidate.load_workbook_bytes(bytes(raw_bytes), label)
+    result = json.dumps(info, ensure_ascii=False, allow_nan=False)
+    ANALYZER = candidate
+    return result
 
 
-def get_sheet_preview(sheet_name, row_query='', col_query='', max_rows=60, max_cols=16):
-    return json.dumps(ANALYZER.get_sheet_preview(sheet_name, row_query, col_query, int(max_rows), int(max_cols)), ensure_ascii=False)
+def get_sheet_preview(sheet_name, row_query='', col_query='', max_rows=60, max_cols=16, row_offset=0, col_offset=0):
+    return json.dumps(ANALYZER.get_sheet_preview(sheet_name, row_query, col_query, int(max_rows), int(max_cols), int(row_offset), int(col_offset)), ensure_ascii=False, allow_nan=False)
 
 
 def get_sector_profile(sector_code):
-    return json.dumps(ANALYZER.get_sector_profile(sector_code), ensure_ascii=False)
+    return json.dumps(ANALYZER.get_sector_profile(sector_code), ensure_ascii=False, allow_nan=False)
 
 
 def run_shock_simulation(shocks_json):
-    return json.dumps(ANALYZER.run_shock_simulation(json.loads(shocks_json)), ensure_ascii=False)
+    return json.dumps(ANALYZER.run_shock_simulation(json.loads(shocks_json)), ensure_ascii=False, allow_nan=False)
 
 
 def run_import_substitution(sector_code, sub_rate_pct=20.0, demand_amount=1000000.0):
-    return json.dumps(ANALYZER.run_import_substitution(sector_code, float(sub_rate_pct), float(demand_amount)), ensure_ascii=False)
+    return json.dumps(ANALYZER.run_import_substitution(sector_code, float(sub_rate_pct), float(demand_amount)), ensure_ascii=False, allow_nan=False)
 
 
 def run_price_shock(mode='fx_all', shock_pct=10.0, target_code=''):
-    return json.dumps(ANALYZER.run_price_shock(mode, float(shock_pct), target_code), ensure_ascii=False)
+    return json.dumps(ANALYZER.run_price_shock(mode, float(shock_pct), target_code), ensure_ascii=False, allow_nan=False)
 
 
 def get_linkage_analysis():
-    return json.dumps(ANALYZER.get_linkage_analysis(), ensure_ascii=False)
+    return json.dumps(ANALYZER.get_linkage_analysis(), ensure_ascii=False, allow_nan=False)
 
 
 def get_final_demand_analysis(sector_code=''):
-    return json.dumps(ANALYZER.get_final_demand_analysis(sector_code), ensure_ascii=False)
+    return json.dumps(ANALYZER.get_final_demand_analysis(sector_code), ensure_ascii=False, allow_nan=False)
